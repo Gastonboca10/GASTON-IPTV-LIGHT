@@ -38,20 +38,20 @@ class MainActivity : Activity() {
         getSharedPreferences("gaston_iptv", Context.MODE_PRIVATE)
     }
 
-    private val background = Color.rgb(13, 16, 25)
+    private val backgroundColor = Color.rgb(13, 16, 25)
     private val green = Color.rgb(40, 230, 130)
     private val white = Color.WHITE
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        window.statusBarColor = background
+        window.statusBarColor = backgroundColor
         window.navigationBarColor = Color.BLACK
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(16, 18, 16, 12)
-            setBackgroundColor(background)
+            setBackgroundColor(backgroundColor)
         }
 
         val title = TextView(this).apply {
@@ -79,7 +79,9 @@ class MainActivity : Activity() {
 
         val loadButton = Button(this).apply {
             text = "CARGAR LISTA IPTV"
-            setOnClickListener { loadPlaylist() }
+            setOnClickListener {
+                loadPlaylist()
+            }
         }
 
         playerView = PlayerView(this).apply {
@@ -94,17 +96,22 @@ class MainActivity : Activity() {
             setTextColor(white)
             setHintTextColor(Color.GRAY)
             setSingleLine(true)
+
             addTextChangedListener(object :
                 android.text.TextWatcher {
 
                 override fun beforeTextChanged(
-                    s: CharSequence?, start: Int,
-                    count: Int, after: Int
+                    s: CharSequence?,
+                    start: Int,
+                    count: Int,
+                    after: Int
                 ) {}
 
                 override fun onTextChanged(
-                    s: CharSequence?, start: Int,
-                    before: Int, count: Int
+                    s: CharSequence?,
+                    start: Int,
+                    before: Int,
+                    count: Int
                 ) {
                     showChannels()
                 }
@@ -175,12 +182,14 @@ class MainActivity : Activity() {
         executor.execute {
 
             try {
+
                 val connection =
                     URL(playlist).openConnection()
                         as HttpURLConnection
 
                 connection.connectTimeout = 15000
                 connection.readTimeout = 30000
+
                 connection.setRequestProperty(
                     "User-Agent",
                     "GASTON IPTV"
@@ -274,21 +283,25 @@ class MainActivity : Activity() {
             }
 
             val info = TextView(this).apply {
+
                 text = "📺 ${channel.name}\n${channel.group}"
                 textSize = 14f
                 setTextColor(white)
+
                 layoutParams =
                     LinearLayout.LayoutParams(
                         0,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         1f
                     )
+
                 setOnClickListener {
                     playChannel(channel.url)
                 }
             }
 
             val favorite = Button(this).apply {
+
                 text = if (
                     favorites.contains(channel.url)
                 ) "♥" else "♡"
@@ -330,11 +343,13 @@ class MainActivity : Activity() {
             player?.play()
 
         } catch (e: Exception) {
+
             toast("Error al reproducir canal")
         }
     }
 
     private fun toast(message: String) {
+
         Toast.makeText(
             this,
             message,
@@ -345,6 +360,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
 
         playerView.player = null
+
         player?.release()
         player = null
 
