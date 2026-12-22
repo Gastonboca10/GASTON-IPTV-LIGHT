@@ -7,7 +7,6 @@ import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.KeyEvent
 import android.widget.*
 import android.content.Context
 import android.text.TextWatcher
@@ -17,11 +16,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 
 import java.net.URL
 import java.net.HttpURLConnection
 import java.util.concurrent.Executors
-import java.util.Locale
 
 data class Channel(
     val name: String,
@@ -41,9 +40,15 @@ class MainActivity : Activity() {
     private lateinit var progress: ProgressBar
 
     private val channels = mutableListOf<Channel>()
+
     private val favorites = mutableSetOf<String>()
 
     private val executor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    private var activeConnection: HttpURLConnection? = null
+
+    private var loadRequestId = 0
 
     private val prefs by lazy {
         getSharedPreferences("gaston_iptv", Context.MODE_PRIVATE)
@@ -60,7 +65,8 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.BLACK
 
         favorites.addAll(
-            prefs.getStringSet("favorites", emptySet()) ?: emptySet()
+            prefs.getStringSet("favorites", emptySet())
+                ?: emptySet()
         )
 
         createInterface()
@@ -106,7 +112,9 @@ class MainActivity : Activity() {
 
         val loadButton = Button(this).apply {
             text = "CARGAR LISTA IPTV"
-            setOnClickListener { loadPlaylist() }
+            setOnClickListener {
+                loadPlaylist()
+            }
         }
 
         statusText = TextView(this).apply {
@@ -134,13 +142,17 @@ class MainActivity : Activity() {
             addTextChangedListener(object : TextWatcher {
 
                 override fun beforeTextChanged(
-                    s: CharSequence?, start: Int,
-                    count: Int, after: Int
+                    s: CharSequence?,
+                    start: Int,
+                    count: Int,
+                    after: Int
                 ) {}
 
                 override fun onTextChanged(
-                    s: CharSequence?, start: Int,
-                    before: Int, count: Int
+                    s: CharSequence?,
+                    start: Int,
+                    before: Int,
+                    count: Int
                 ) {
                     showChannels()
                 }
@@ -187,6 +199,10 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
+    // ==================================
+    // DESCARGA IPTV
+    // ==================================
+
     private fun loadPlaylist() {
 
         val playlist = urlInput.text.toString().trim()
@@ -196,18 +212,31 @@ class MainActivity : Activity() {
             return
         }
 
-        if (!playlist.startsWith("http://") &&
-            !playlist.startsWith("https://")) {
-            toast("La URL debe comenzar con http:// o https://")
+        if (
+            !playlist.startsWith("http://", true) &&
+            !playlist.startsWith("https://", true)
+        ) {
+            toast("URL incorrecta")
             return
         }
+
+        loadRequestId++
+
+        val requestId = loadRequestId
+
+        // Cancelar una descarga anterior
+        activeConnection?.disconnect()
+        activeConnection = null
 
         prefs.edit()
             .putString("playlist", playlist)
             .apply()
 
         progress.visibility = View.VISIBLE
-        statusText.text = "Descargando lista..."
+
+        statusText.text = "Conectando con servidor..."
+
+        channelList.removeAllViews()
 
         executor.execute {
 
@@ -218,28 +247,105 @@ class MainActivity : Activity() {
                 connection = URL(playlist)
                     .openConnection() as HttpURLConnection
 
+                activeConnection = connection
+
                 connection.connectTimeout = 15000
-                connection.readTimeout = 30000
+                connection.readTimeout = 60000
+                connection.useCaches = false
                 connection.instanceFollowRedirects = true
 
                 connection.setRequestProperty(
                     "User-Agent",
-                    "GASTON IPTV"
+                    "VLC/3.0.20 LibVLC/3.0.20"
+                )
+
+                connection.setRequestProperty(
+                    "Accept",
+                    "*/*"
                 )
 
                 connection.connect()
 
-                if (connection.responseCode !in 200..299) {
-                    throw Exception("Error HTTP")
+                val response = connection.responseCode
+
+                if (response !in 200..299) {
+                    throw Exception("HTTP $response")
                 }
 
-                val content = connection.inputStream
-                    .bufferedReader()
-                    .use { it.readText() }
+                val result = mutableListOf<Channel>()
 
-                val result = parsePlaylist(content)
+                var name = ""
+                var group = "Otros"
+
+                // LECTURA PROGRESIVA M3U
+
+                connection.inputStream
+                    .bufferedReader()
+                    .use { reader ->
+
+                        while (true) {
+
+                            if (Thread.currentThread().isInterrupted) {
+                                throw InterruptedException()
+                            }
+
+                            if (requestId != loadRequestId) {
+                                throw InterruptedException()
+                            }
+
+                            val line = reader.readLine() ?: break
+
+                            val text = line.trim()
+
+                            if (
+                                text.startsWith(
+                                    "#EXTINF",
+                                    true
+                                )
+                            ) {
+
+                                name = text.substringAfterLast(",")
+                                    .trim()
+                                    .ifEmpty { "Canal" }
+
+                                group = Regex(
+                                    """group-title="([^"]*)""""
+                                )
+                                    .find(text)
+                                    ?.groupValues
+                                    ?.get(1)
+                                    ?: "Otros"
+
+                            } else if (
+                                text.startsWith("http://", true) ||
+                                text.startsWith("https://", true)
+                            ) {
+
+                                if (name.isNotEmpty()) {
+
+                                    result.add(
+                                        Channel(
+                                            name,
+                                            text,
+                                            group
+                                        )
+                                    )
+
+                                    name = ""
+                                }
+                            }
+                        }
+                    }
+
+                if (result.isEmpty()) {
+                    throw Exception("Lista M3U vacía")
+                }
 
                 runOnUiThread {
+
+                    if (requestId != loadRequestId) {
+                        return@runOnUiThread
+                    }
 
                     channels.clear()
                     channels.addAll(result)
@@ -254,61 +360,41 @@ class MainActivity : Activity() {
                     toast("Lista cargada correctamente")
                 }
 
+            } catch (e: InterruptedException) {
+
+                // Descarga cancelada: no mostrar error.
+
             } catch (e: Exception) {
 
                 runOnUiThread {
+
+                    if (requestId != loadRequestId) {
+                        return@runOnUiThread
+                    }
+
                     progress.visibility = View.GONE
-                    statusText.text = "Error de conexión"
-                    toast("No se pudo cargar la lista")
+
+                    statusText.text = "Error al cargar la lista"
+
+                    toast(
+                        e.message ?: "Error de conexión"
+                    )
                 }
 
             } finally {
+
                 connection?.disconnect()
-            }
-        }
-    }
 
-    private fun parsePlaylist(content: String): List<Channel> {
-
-        val result = mutableListOf<Channel>()
-
-        var name = ""
-        var group = "Otros"
-
-        content.lineSequence().forEach { line ->
-
-            val text = line.trim()
-
-            if (text.startsWith("#EXTINF", true)) {
-
-                name = text.substringAfterLast(",")
-                    .trim()
-                    .ifEmpty { "Canal" }
-
-                group = Regex("""group-title="([^"]*)"""")
-                    .find(text)
-                    ?.groupValues
-                    ?.get(1)
-                    ?: "Otros"
-
-            } else if (
-                text.startsWith("http://", true) ||
-                text.startsWith("https://", true)
-            ) {
-
-                if (name.isNotEmpty()) {
-
-                    result.add(
-                        Channel(name, text, group)
-                    )
-
-                    name = ""
+                if (activeConnection === connection) {
+                    activeConnection = null
                 }
             }
         }
-
-        return result
     }
+
+    // ==================================
+    // MOSTRAR CANALES
+    // ==================================
 
     private fun showChannels() {
 
@@ -316,22 +402,26 @@ class MainActivity : Activity() {
 
         val query = searchInput.text.toString().trim()
 
-        channels.filter {
+        val filtered = channels.filter {
+
             it.name.contains(query, true) ||
             it.group.contains(query, true)
-        }.forEach { channel ->
+        }
+
+        filtered.forEach { channel ->
 
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(8, 5, 8, 5)
-                isFocusable = true
+                setPadding(8, 6, 8, 6)
             }
 
             val info = TextView(this).apply {
 
                 text = "📺 ${channel.name}\n${channel.group}"
+
                 textSize = 14f
+
                 setTextColor(white)
 
                 layoutParams =
@@ -378,7 +468,23 @@ class MainActivity : Activity() {
 
             channelList.addView(row)
         }
+
+        if (filtered.isEmpty() && channels.isNotEmpty()) {
+
+            val empty = TextView(this).apply {
+                text = "No se encontraron canales"
+                setTextColor(Color.LTGRAY)
+                gravity = Gravity.CENTER
+                setPadding(10, 25, 10, 25)
+            }
+
+            channelList.addView(empty)
+        }
     }
+
+    // ==================================
+    // REPRODUCTOR
+    // ==================================
 
     private fun playChannel(url: String) {
 
@@ -386,31 +492,49 @@ class MainActivity : Activity() {
 
             if (player == null) {
 
-                player = ExoPlayer.Builder(this).build()
+                player = ExoPlayer.Builder(this)
+                    .build()
 
                 playerView.player = player
 
                 player?.addListener(
-                    object : androidx.media3.common.Player.Listener {
+                    object : Player.Listener {
+
+                        override fun onPlaybackStateChanged(
+                            playbackState: Int
+                        ) {
+
+                            when (playbackState) {
+
+                                Player.STATE_BUFFERING -> {
+                                    statusText.text = "Cargando canal..."
+                                }
+
+                                Player.STATE_READY -> {
+                                    statusText.text = "Reproduciendo"
+                                }
+
+                                Player.STATE_ENDED -> {
+                                    statusText.text = "Reproducción finalizada"
+                                }
+                            }
+                        }
 
                         override fun onPlayerError(
                             error: PlaybackException
                         ) {
-                            runOnUiThread {
-                                toast("Error al reproducir canal")
-                            }
+                            toast("Error al reproducir canal")
                         }
                     }
                 )
             }
-
-            statusText.text = "Conectando canal..."
 
             player?.setMediaItem(
                 MediaItem.fromUri(url)
             )
 
             player?.prepare()
+
             player?.play()
 
         } catch (e: Exception) {
@@ -418,6 +542,10 @@ class MainActivity : Activity() {
             toast("Error al abrir canal")
         }
     }
+
+    // ==================================
+    // MENSAJES
+    // ==================================
 
     private fun toast(message: String) {
 
@@ -428,7 +556,16 @@ class MainActivity : Activity() {
         ).show()
     }
 
+    // ==================================
+    // CERRAR APLICACIÓN
+    // ==================================
+
     override fun onDestroy() {
+
+        loadRequestId++
+
+        activeConnection?.disconnect()
+        activeConnection = null
 
         playerView.player = null
 
