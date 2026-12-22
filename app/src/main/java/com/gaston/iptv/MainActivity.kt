@@ -5,15 +5,23 @@ import android.os.Bundle
 import android.graphics.Color
 import android.graphics.Typeface
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.view.KeyEvent
 import android.widget.*
 import android.content.Context
+import android.text.TextWatcher
+import android.text.Editable
+
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+
 import java.net.URL
 import java.net.HttpURLConnection
 import java.util.concurrent.Executors
+import java.util.Locale
 
 data class Channel(
     val name: String,
@@ -24,10 +32,13 @@ data class Channel(
 class MainActivity : Activity() {
 
     private var player: ExoPlayer? = null
+
     private lateinit var playerView: PlayerView
     private lateinit var urlInput: EditText
     private lateinit var channelList: LinearLayout
     private lateinit var searchInput: EditText
+    private lateinit var statusText: TextView
+    private lateinit var progress: ProgressBar
 
     private val channels = mutableListOf<Channel>()
     private val favorites = mutableSetOf<String>()
@@ -48,9 +59,25 @@ class MainActivity : Activity() {
         window.statusBarColor = backgroundColor
         window.navigationBarColor = Color.BLACK
 
+        favorites.addAll(
+            prefs.getStringSet("favorites", emptySet()) ?: emptySet()
+        )
+
+        createInterface()
+
+        val saved = prefs.getString("playlist", "") ?: ""
+
+        if (saved.isNotBlank()) {
+            urlInput.setText(saved)
+            loadPlaylist()
+        }
+    }
+
+    private fun createInterface() {
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(16, 18, 16, 12)
+            setPadding(16, 14, 16, 10)
             setBackgroundColor(backgroundColor)
         }
 
@@ -79,46 +106,46 @@ class MainActivity : Activity() {
 
         val loadButton = Button(this).apply {
             text = "CARGAR LISTA IPTV"
-            setOnClickListener {
-                loadPlaylist()
-            }
+            setOnClickListener { loadPlaylist() }
+        }
+
+        statusText = TextView(this).apply {
+            text = "Listo para conectar"
+            textSize = 12f
+            setTextColor(green)
+            gravity = Gravity.CENTER
+        }
+
+        progress = ProgressBar(this).apply {
+            visibility = View.GONE
         }
 
         playerView = PlayerView(this).apply {
             useController = true
-            player = null
+            setBackgroundColor(Color.BLACK)
         }
 
-        playerView.setBackgroundColor(Color.BLACK)
-
         searchInput = EditText(this).apply {
-            hint = "Buscar canal..."
+            hint = "🔎 Buscar canal..."
             setTextColor(white)
             setHintTextColor(Color.GRAY)
             setSingleLine(true)
 
-            addTextChangedListener(object :
-                android.text.TextWatcher {
+            addTextChangedListener(object : TextWatcher {
 
                 override fun beforeTextChanged(
-                    s: CharSequence?,
-                    start: Int,
-                    count: Int,
-                    after: Int
+                    s: CharSequence?, start: Int,
+                    count: Int, after: Int
                 ) {}
 
                 override fun onTextChanged(
-                    s: CharSequence?,
-                    start: Int,
-                    before: Int,
-                    count: Int
+                    s: CharSequence?, start: Int,
+                    before: Int, count: Int
                 ) {
                     showChannels()
                 }
 
-                override fun afterTextChanged(
-                    s: android.text.Editable?
-                ) {}
+                override fun afterTextChanged(s: Editable?) {}
             })
         }
 
@@ -127,6 +154,7 @@ class MainActivity : Activity() {
         }
 
         val scroll = ScrollView(this).apply {
+            isFillViewport = true
             addView(channelList)
         }
 
@@ -134,6 +162,8 @@ class MainActivity : Activity() {
         root.addView(subtitle)
         root.addView(urlInput)
         root.addView(loadButton)
+        root.addView(statusText)
+        root.addView(progress)
 
         root.addView(
             playerView,
@@ -155,13 +185,6 @@ class MainActivity : Activity() {
         )
 
         setContentView(root)
-
-        val saved = prefs.getString("playlist", "") ?: ""
-
-        if (saved.isNotBlank()) {
-            urlInput.setText(saved)
-            loadPlaylist()
-        }
     }
 
     private fun loadPlaylist() {
@@ -173,22 +196,31 @@ class MainActivity : Activity() {
             return
         }
 
+        if (!playlist.startsWith("http://") &&
+            !playlist.startsWith("https://")) {
+            toast("La URL debe comenzar con http:// o https://")
+            return
+        }
+
         prefs.edit()
             .putString("playlist", playlist)
             .apply()
 
-        toast("Cargando lista...")
+        progress.visibility = View.VISIBLE
+        statusText.text = "Descargando lista..."
 
         executor.execute {
 
+            var connection: HttpURLConnection? = null
+
             try {
 
-                val connection =
-                    URL(playlist).openConnection()
-                        as HttpURLConnection
+                connection = URL(playlist)
+                    .openConnection() as HttpURLConnection
 
                 connection.connectTimeout = 15000
                 connection.readTimeout = 30000
+                connection.instanceFollowRedirects = true
 
                 connection.setRequestProperty(
                     "User-Agent",
@@ -197,11 +229,13 @@ class MainActivity : Activity() {
 
                 connection.connect()
 
+                if (connection.responseCode !in 200..299) {
+                    throw Exception("Error HTTP")
+                }
+
                 val content = connection.inputStream
                     .bufferedReader()
                     .use { it.readText() }
-
-                connection.disconnect()
 
                 val result = parsePlaylist(content)
 
@@ -212,14 +246,24 @@ class MainActivity : Activity() {
 
                     showChannels()
 
-                    toast("${channels.size} canales encontrados")
+                    progress.visibility = View.GONE
+
+                    statusText.text =
+                        "${channels.size} canales encontrados"
+
+                    toast("Lista cargada correctamente")
                 }
 
             } catch (e: Exception) {
 
                 runOnUiThread {
+                    progress.visibility = View.GONE
+                    statusText.text = "Error de conexión"
                     toast("No se pudo cargar la lista")
                 }
+
+            } finally {
+                connection?.disconnect()
             }
         }
     }
@@ -235,7 +279,7 @@ class MainActivity : Activity() {
 
             val text = line.trim()
 
-            if (text.startsWith("#EXTINF")) {
+            if (text.startsWith("#EXTINF", true)) {
 
                 name = text.substringAfterLast(",")
                     .trim()
@@ -248,8 +292,8 @@ class MainActivity : Activity() {
                     ?: "Otros"
 
             } else if (
-                text.startsWith("http://") ||
-                text.startsWith("https://")
+                text.startsWith("http://", true) ||
+                text.startsWith("https://", true)
             ) {
 
                 if (name.isNotEmpty()) {
@@ -270,16 +314,18 @@ class MainActivity : Activity() {
 
         channelList.removeAllViews()
 
-        val query = searchInput.text.toString()
+        val query = searchInput.text.toString().trim()
 
         channels.filter {
-            it.name.contains(query, true)
+            it.name.contains(query, true) ||
+            it.group.contains(query, true)
         }.forEach { channel ->
 
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(8, 8, 8, 8)
+                setPadding(8, 5, 8, 5)
+                isFocusable = true
             }
 
             val info = TextView(this).apply {
@@ -294,6 +340,8 @@ class MainActivity : Activity() {
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         1f
                     )
+
+                isFocusable = true
 
                 setOnClickListener {
                     playChannel(channel.url)
@@ -314,6 +362,13 @@ class MainActivity : Activity() {
                         favorites.remove(channel.url)
                     }
 
+                    prefs.edit()
+                        .putStringSet(
+                            "favorites",
+                            favorites.toSet()
+                        )
+                        .apply()
+
                     showChannels()
                 }
             }
@@ -332,8 +387,24 @@ class MainActivity : Activity() {
             if (player == null) {
 
                 player = ExoPlayer.Builder(this).build()
+
                 playerView.player = player
+
+                player?.addListener(
+                    object : androidx.media3.common.Player.Listener {
+
+                        override fun onPlayerError(
+                            error: PlaybackException
+                        ) {
+                            runOnUiThread {
+                                toast("Error al reproducir canal")
+                            }
+                        }
+                    }
+                )
             }
+
+            statusText.text = "Conectando canal..."
 
             player?.setMediaItem(
                 MediaItem.fromUri(url)
@@ -344,7 +415,7 @@ class MainActivity : Activity() {
 
         } catch (e: Exception) {
 
-            toast("Error al reproducir canal")
+            toast("Error al abrir canal")
         }
     }
 
