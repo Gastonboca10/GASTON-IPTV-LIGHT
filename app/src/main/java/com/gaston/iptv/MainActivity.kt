@@ -56,7 +56,7 @@ data class MediaEntry(
     val name: String,
     val icon: String,
     val category: String,
-    val type: String, // "live", "movie", "series"
+    val type: String,
     val containerExt: String = "mp4",
     val directUrl: String = "",
     val plot: String = "",
@@ -88,9 +88,9 @@ class MainActivity : Activity() {
     private val textGray = Color.parseColor("#B8AEC9")
     private val chipBg = Color.parseColor("#221438")
 
-    private val rootFrame = FrameLayout(this)
-    private var currentScreen = FrameLayout(this)
-    private var currentRoute = "login" // login, home, catalog, series_detail
+    private lateinit var rootFrame: FrameLayout
+    private lateinit var currentScreen: FrameLayout
+    private var currentRoute = "login"
 
     private val prefs by lazy { getSharedPreferences("gaston_iptv", Context.MODE_PRIVATE) }
 
@@ -144,6 +144,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        rootFrame = FrameLayout(this)
+        currentScreen = FrameLayout(this)
+
         window.statusBarColor = bgDark
         window.navigationBarColor = Color.BLACK
 
