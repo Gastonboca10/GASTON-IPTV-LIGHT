@@ -2,6 +2,7 @@ package com.gaston.iptv
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -160,6 +161,49 @@ class MainActivity : Activity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    // =====================================
+    // PANTALLA COMPLETA / BARRAS / ORIENTACIÓN
+    // =====================================
+
+    @Suppress("DEPRECATION")
+    private fun hideSystemBars() {
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+            )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showSystemBars() {
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+    }
+
+    private fun enterPlayerFullscreen() {
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        hideSystemBars()
+    }
+
+    private fun togglePlayerOrientation() {
+        if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            showSystemBars()
+        } else {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            hideSystemBars()
+        }
+    }
+
+    private fun exitPlayerFullscreen() {
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        showSystemBars()
+    }
 
     // =====================================
     // UI Y COLORES
@@ -1547,11 +1591,17 @@ class MainActivity : Activity() {
             text = "⏳ Conectando..."
             setTextColor(green)
             textSize = 12f
+            setPadding(0, 0, dp(8), 0)
+        }
+
+        val fullscreenBtn = makeNeonButton("⛶", Color.parseColor("#33000000"), cyan, Color.WHITE, 16f).apply {
+            setOnClickListener { togglePlayerOrientation() }
         }
 
         topBar.addView(backBtn)
         topBar.addView(playerTitleView)
         topBar.addView(playerStatusView)
+        topBar.addView(fullscreenBtn)
 
         overlay.addView(pv)
         overlay.addView(topBar)
@@ -1560,13 +1610,17 @@ class MainActivity : Activity() {
         playerView = pv
         rootFrame.addView(overlay)
 
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Entra automáticamente en pantalla completa + horizontal
+        enterPlayerFullscreen()
 
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
         exoPlayer?.setMediaItem(MediaItem.fromUri(url))
         exoPlayer?.prepare()
         exoPlayer?.play()
+
+        // En TV / TV Box el foco va al reproductor para que OK / Play-Pause funcione
+        pv.postDelayed({ pv.requestFocus() }, 100)
     }
 
     private fun closePlayerIfOpen() {
@@ -1577,7 +1631,7 @@ class MainActivity : Activity() {
         rootFrame.removeView(playerOverlay)
         playerOverlay = null
         playerView = null
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        exitPlayerFullscreen()
     }
 
     // =====================================
@@ -1595,6 +1649,10 @@ class MainActivity : Activity() {
                     }
                     KeyEvent.KEYCODE_MEDIA_STOP -> {
                         exoPlayer?.pause()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_MENU -> {
+                        togglePlayerOrientation()
                         return true
                     }
                 }
