@@ -21,9 +21,6 @@ import androidx.media3.common.Player
 import java.net.URL
 import java.net.HttpURLConnection
 import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.ScheduledFuture
 
 data class Channel(
     val name: String,
@@ -48,9 +45,6 @@ class MainActivity : Activity() {
 
     private val executor = Executors.newSingleThreadExecutor()
 
-    private val watchdog: ScheduledExecutorService =
-        Executors.newSingleThreadScheduledExecutor()
-
     @Volatile
     private var activeConnection: HttpURLConnection? = null
 
@@ -72,8 +66,7 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.BLACK
 
         favorites.addAll(
-            prefs.getStringSet("favorites", emptySet())
-                ?: emptySet()
+            prefs.getStringSet("favorites", emptySet()) ?: emptySet()
         )
 
         createInterface()
@@ -103,7 +96,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "LIGHT PLAYER V2"
+            text = "LIGHT PLAYER V3"
             textSize = 11f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
@@ -126,9 +119,10 @@ class MainActivity : Activity() {
 
         statusText = TextView(this).apply {
             text = "Listo para conectar"
-            textSize = 12f
+            textSize = 13f
             setTextColor(green)
             gravity = Gravity.CENTER
+            setPadding(0, 8, 0, 5)
         }
 
         progress = ProgressBar(this).apply {
@@ -149,17 +143,13 @@ class MainActivity : Activity() {
             addTextChangedListener(object : TextWatcher {
 
                 override fun beforeTextChanged(
-                    s: CharSequence?,
-                    start: Int,
-                    count: Int,
-                    after: Int
+                    s: CharSequence?, start: Int,
+                    count: Int, after: Int
                 ) {}
 
                 override fun onTextChanged(
-                    s: CharSequence?,
-                    start: Int,
-                    before: Int,
-                    count: Int
+                    s: CharSequence?, start: Int,
+                    before: Int, count: Int
                 ) {
                     showChannels()
                 }
@@ -207,18 +197,23 @@ class MainActivity : Activity() {
     }
 
     // =====================================
-    // CARGAR LISTA IPTV
+    // DESCARGA PROGRESIVA
     // =====================================
 
     private fun loadPlaylist() {
 
         val playlist = urlInput.text.toString().trim()
 
+        if (playlist.isEmpty()) {
+            toast("Ingresá una URL M3U")
+            return
+        }
+
         if (
             !playlist.startsWith("http://", true) &&
             !playlist.startsWith("https://", true)
         ) {
-            toast("Ingresá una URL M3U válida")
+            toast("URL incorrecta")
             return
         }
 
@@ -233,34 +228,29 @@ class MainActivity : Activity() {
             .putString("playlist", playlist)
             .apply()
 
+        channels.clear()
+        channelList.removeAllViews()
+
         progress.visibility = View.VISIBLE
         loadButton.isEnabled = false
 
         statusText.text = "Conectando con servidor..."
 
-        val connectionReference =
-            java.util.concurrent.atomic.AtomicReference<HttpURLConnection>()
-
-        var timeoutTask: ScheduledFuture<*>? = null
-
         executor.execute {
+
+            val result = mutableListOf<Channel>()
 
             var connection: HttpURLConnection? = null
 
             try {
 
-                if (requestId != loadRequestId) {
-                    return@execute
-                }
-
                 connection = URL(playlist)
                     .openConnection() as HttpURLConnection
 
-                connectionReference.set(connection)
                 activeConnection = connection
 
                 connection.connectTimeout = 15000
-                connection.readTimeout = 15000
+                connection.readTimeout = 25000
                 connection.useCaches = false
                 connection.instanceFollowRedirects = true
 
@@ -275,143 +265,153 @@ class MainActivity : Activity() {
                 )
 
                 connection.setRequestProperty(
-                    "Connection",
-                    "close"
+                    "Accept-Encoding",
+                    "identity"
                 )
-
-                // TIEMPO MÁXIMO TOTAL: 45 SEGUNDOS
-
-                timeoutTask = watchdog.schedule({
-
-                    connectionReference.get()?.disconnect()
-
-                }, 45, TimeUnit.SECONDS)
 
                 connection.connect()
 
                 val response = connection.responseCode
 
                 if (response !in 200..299) {
-                    throw Exception("Error HTTP: $response")
+                    throw Exception("HTTP $response")
                 }
 
                 runOnUiThread {
+
                     if (requestId == loadRequestId) {
-                        statusText.text = "Servidor conectado. Descargando..."
+                        statusText.text =
+                            "Servidor conectado. Descargando..."
                     }
                 }
-
-                val result = mutableListOf<Channel>()
 
                 var name = ""
                 var group = "Otros"
 
-                var totalBytes = 0L
+                connection.inputStream
+                    .bufferedReader()
+                    .use { reader ->
 
-                val maxBytes = 50L * 1024L * 1024L
+                        while (true) {
 
-                connection.inputStream.bufferedReader().use { reader ->
+                            if (requestId != loadRequestId) {
+                                throw InterruptedException()
+                            }
 
-                    while (true) {
+                            val line = reader.readLine() ?: break
 
-                        if (requestId != loadRequestId) {
-                            throw InterruptedException()
-                        }
+                            val text = line.trim()
 
-                        val line = reader.readLine() ?: break
+                            if (text.startsWith("#EXTINF", true)) {
 
-                        totalBytes += line.toByteArray().size + 1
+                                name = text.substringAfterLast(",")
+                                    .trim()
+                                    .ifEmpty { "Canal" }
 
-                        if (totalBytes > maxBytes) {
-                            throw Exception("Lista demasiado grande")
-                        }
-
-                        val text = line.trim()
-
-                        if (text.startsWith("#EXTINF", true)) {
-
-                            name = text.substringAfterLast(",")
-                                .trim()
-                                .ifEmpty { "Canal" }
-
-                            group = Regex(
-                                """group-title="([^"]*)""""
-                            )
-                                .find(text)
-                                ?.groupValues
-                                ?.get(1)
-                                ?: "Otros"
-
-                        } else if (
-                            text.startsWith("http://", true) ||
-                            text.startsWith("https://", true)
-                        ) {
-
-                            if (name.isNotEmpty()) {
-
-                                result.add(
-                                    Channel(name, text, group)
+                                group = Regex(
+                                    """group-title="([^"]*)""""
                                 )
+                                    .find(text)
+                                    ?.groupValues
+                                    ?.get(1)
+                                    ?: "Otros"
 
-                                name = ""
+                            } else if (
+                                text.startsWith("http://", true) ||
+                                text.startsWith("https://", true)
+                            ) {
+
+                                if (name.isNotEmpty()) {
+
+                                    result.add(
+                                        Channel(name, text, group)
+                                    )
+
+                                    name = ""
+
+                                    // Mostrar canales cada 25 entradas
+
+                                    if (result.size % 25 == 0) {
+
+                                        val batch = result
+                                            .takeLast(25)
+                                            .toList()
+
+                                        runOnUiThread {
+
+                                            if (requestId != loadRequestId) {
+                                                return@runOnUiThread
+                                            }
+
+                                            channels.addAll(batch)
+
+                                            appendChannels(batch)
+
+                                            statusText.text =
+                                                "Descargando... ${channels.size} canales"
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                }
 
-                if (requestId != loadRequestId) {
-                    throw InterruptedException()
-                }
+                // Mostrar los canales restantes
 
-                if (result.isEmpty()) {
-                    throw Exception("El servidor no devolvió canales M3U")
-                }
+                val remaining = result
+                    .drop((result.size / 25) * 25)
 
                 runOnUiThread {
 
-                    if (requestId != loadRequestId || isFinishing) {
+                    if (requestId != loadRequestId) {
                         return@runOnUiThread
                     }
 
-                    channels.clear()
-                    channels.addAll(result)
+                    channels.addAll(remaining)
 
-                    showChannels()
+                    appendChannels(remaining)
 
                     progress.visibility = View.GONE
                     loadButton.isEnabled = true
 
                     statusText.text =
-                        "${channels.size} canales encontrados"
+                        "${channels.size} canales cargados"
 
-                    toast("Lista cargada correctamente")
+                    if (channels.isEmpty()) {
+                        statusText.text = "La lista no contiene canales"
+                    } else {
+                        toast("¡Lista cargada correctamente!")
+                    }
                 }
 
             } catch (e: InterruptedException) {
 
-                // Operación cancelada.
+                // Descarga cancelada.
 
             } catch (e: Exception) {
 
                 runOnUiThread {
 
-                    if (requestId != loadRequestId || isFinishing) {
+                    if (requestId != loadRequestId) {
                         return@runOnUiThread
                     }
 
                     progress.visibility = View.GONE
                     loadButton.isEnabled = true
 
-                    statusText.text = "Error: ${e.message}"
+                    if (channels.isNotEmpty()) {
 
-                    toast(
-                        e.message ?: "Error de conexión"
-                    )
+                        statusText.text =
+                            "${channels.size} canales cargados. Conexión interrumpida."
+
+                    } else {
+
+                        statusText.text =
+                            "Error: ${e.message ?: "Conexión fallida"}"
+                    }
                 }
 
             } finally {
-
-                timeoutTask?.cancel(false)
 
                 connection?.disconnect()
 
@@ -419,6 +419,22 @@ class MainActivity : Activity() {
                     activeConnection = null
                 }
             }
+        }
+    }
+
+    // =====================================
+    // AGREGAR CANALES PROGRESIVAMENTE
+    // =====================================
+
+    private fun appendChannels(batch: List<Channel>) {
+
+        if (searchInput.text.isNotEmpty()) {
+            showChannels()
+            return
+        }
+
+        batch.forEach { channel ->
+            addChannelRow(channel)
         }
     }
 
@@ -439,63 +455,7 @@ class MainActivity : Activity() {
         }
 
         filtered.forEach { channel ->
-
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(8, 6, 8, 6)
-            }
-
-            val info = TextView(this).apply {
-
-                text = "📺 ${channel.name}\n${channel.group}"
-
-                textSize = 14f
-                setTextColor(white)
-
-                layoutParams =
-                    LinearLayout.LayoutParams(
-                        0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        1f
-                    )
-
-                isFocusable = true
-
-                setOnClickListener {
-                    playChannel(channel.url)
-                }
-            }
-
-            val favorite = Button(this).apply {
-
-                text = if (
-                    favorites.contains(channel.url)
-                ) "♥" else "♡"
-
-                setTextColor(green)
-
-                setOnClickListener {
-
-                    if (!favorites.add(channel.url)) {
-                        favorites.remove(channel.url)
-                    }
-
-                    prefs.edit()
-                        .putStringSet(
-                            "favorites",
-                            favorites.toSet()
-                        )
-                        .apply()
-
-                    showChannels()
-                }
-            }
-
-            row.addView(info)
-            row.addView(favorite)
-
-            channelList.addView(row)
+            addChannelRow(channel)
         }
 
         if (filtered.isEmpty() && channels.isNotEmpty()) {
@@ -511,8 +471,64 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun addChannelRow(channel: Channel) {
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(8, 6, 8, 6)
+        }
+
+        val info = TextView(this).apply {
+
+            text = "📺 ${channel.name}\n${channel.group}"
+            textSize = 14f
+            setTextColor(white)
+
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+
+            isFocusable = true
+
+            setOnClickListener {
+                playChannel(channel.url)
+            }
+        }
+
+        val favorite = Button(this).apply {
+
+            text = if (favorites.contains(channel.url)) "♥" else "♡"
+
+            setTextColor(green)
+
+            setOnClickListener {
+
+                if (!favorites.add(channel.url)) {
+                    favorites.remove(channel.url)
+                }
+
+                prefs.edit()
+                    .putStringSet(
+                        "favorites",
+                        favorites.toSet()
+                    )
+                    .apply()
+
+                showChannels()
+            }
+        }
+
+        row.addView(info)
+        row.addView(favorite)
+
+        channelList.addView(row)
+    }
+
     // =====================================
-    // REPRODUCTOR EXOPLAYER
+    // REPRODUCTOR
     // =====================================
 
     private fun playChannel(url: String) {
@@ -551,16 +567,14 @@ class MainActivity : Activity() {
                         override fun onPlayerError(
                             error: PlaybackException
                         ) {
-                            toast("Error al reproducir canal")
+                            statusText.text = "Error de reproducción"
+                            toast("No se pudo reproducir este canal")
                         }
                     }
                 )
             }
 
-            player?.setMediaItem(
-                MediaItem.fromUri(url)
-            )
-
+            player?.setMediaItem(MediaItem.fromUri(url))
             player?.prepare()
             player?.play()
 
@@ -584,7 +598,7 @@ class MainActivity : Activity() {
     }
 
     // =====================================
-    // CERRAR
+    // CERRAR APLICACIÓN
     // =====================================
 
     override fun onDestroy() {
@@ -594,13 +608,14 @@ class MainActivity : Activity() {
         activeConnection?.disconnect()
         activeConnection = null
 
-        watchdog.shutdownNow()
-        executor.shutdownNow()
-
-        playerView.player = null
+        if (::playerView.isInitialized) {
+            playerView.player = null
+        }
 
         player?.release()
         player = null
+
+        executor.shutdownNow()
 
         super.onDestroy()
     }
