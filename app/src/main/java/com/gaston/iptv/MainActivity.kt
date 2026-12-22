@@ -21,6 +21,9 @@ import androidx.media3.common.Player
 import java.net.URL
 import java.net.HttpURLConnection
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.ScheduledFuture
 
 data class Channel(
     val name: String,
@@ -38,16 +41,20 @@ class MainActivity : Activity() {
     private lateinit var searchInput: EditText
     private lateinit var statusText: TextView
     private lateinit var progress: ProgressBar
+    private lateinit var loadButton: Button
 
     private val channels = mutableListOf<Channel>()
-
     private val favorites = mutableSetOf<String>()
 
     private val executor = Executors.newSingleThreadExecutor()
 
+    private val watchdog: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor()
+
     @Volatile
     private var activeConnection: HttpURLConnection? = null
 
+    @Volatile
     private var loadRequestId = 0
 
     private val prefs by lazy {
@@ -96,7 +103,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "LIGHT PLAYER"
+            text = "LIGHT PLAYER V2"
             textSize = 11f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
@@ -110,7 +117,7 @@ class MainActivity : Activity() {
             setText(prefs.getString("playlist", ""))
         }
 
-        val loadButton = Button(this).apply {
+        loadButton = Button(this).apply {
             text = "CARGAR LISTA IPTV"
             setOnClickListener {
                 loadPlaylist()
@@ -199,24 +206,19 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
-    // ==================================
-    // DESCARGA IPTV
-    // ==================================
+    // =====================================
+    // CARGAR LISTA IPTV
+    // =====================================
 
     private fun loadPlaylist() {
 
         val playlist = urlInput.text.toString().trim()
 
-        if (playlist.isEmpty()) {
-            toast("Ingresá una URL M3U")
-            return
-        }
-
         if (
             !playlist.startsWith("http://", true) &&
             !playlist.startsWith("https://", true)
         ) {
-            toast("URL incorrecta")
+            toast("Ingresá una URL M3U válida")
             return
         }
 
@@ -224,7 +226,6 @@ class MainActivity : Activity() {
 
         val requestId = loadRequestId
 
-        // Cancelar una descarga anterior
         activeConnection?.disconnect()
         activeConnection = null
 
@@ -233,10 +234,14 @@ class MainActivity : Activity() {
             .apply()
 
         progress.visibility = View.VISIBLE
+        loadButton.isEnabled = false
 
         statusText.text = "Conectando con servidor..."
 
-        channelList.removeAllViews()
+        val connectionReference =
+            java.util.concurrent.atomic.AtomicReference<HttpURLConnection>()
+
+        var timeoutTask: ScheduledFuture<*>? = null
 
         executor.execute {
 
@@ -244,13 +249,18 @@ class MainActivity : Activity() {
 
             try {
 
+                if (requestId != loadRequestId) {
+                    return@execute
+                }
+
                 connection = URL(playlist)
                     .openConnection() as HttpURLConnection
 
+                connectionReference.set(connection)
                 activeConnection = connection
 
                 connection.connectTimeout = 15000
-                connection.readTimeout = 60000
+                connection.readTimeout = 15000
                 connection.useCaches = false
                 connection.instanceFollowRedirects = true
 
@@ -264,12 +274,31 @@ class MainActivity : Activity() {
                     "*/*"
                 )
 
+                connection.setRequestProperty(
+                    "Connection",
+                    "close"
+                )
+
+                // TIEMPO MÁXIMO TOTAL: 45 SEGUNDOS
+
+                timeoutTask = watchdog.schedule({
+
+                    connectionReference.get()?.disconnect()
+
+                }, 45, TimeUnit.SECONDS)
+
                 connection.connect()
 
                 val response = connection.responseCode
 
                 if (response !in 200..299) {
-                    throw Exception("HTTP $response")
+                    throw Exception("Error HTTP: $response")
+                }
+
+                runOnUiThread {
+                    if (requestId == loadRequestId) {
+                        statusText.text = "Servidor conectado. Descargando..."
+                    }
                 }
 
                 val result = mutableListOf<Channel>()
@@ -277,73 +306,70 @@ class MainActivity : Activity() {
                 var name = ""
                 var group = "Otros"
 
-                // LECTURA PROGRESIVA M3U
+                var totalBytes = 0L
 
-                connection.inputStream
-                    .bufferedReader()
-                    .use { reader ->
+                val maxBytes = 50L * 1024L * 1024L
 
-                        while (true) {
+                connection.inputStream.bufferedReader().use { reader ->
 
-                            if (Thread.currentThread().isInterrupted) {
-                                throw InterruptedException()
-                            }
+                    while (true) {
 
-                            if (requestId != loadRequestId) {
-                                throw InterruptedException()
-                            }
+                        if (requestId != loadRequestId) {
+                            throw InterruptedException()
+                        }
 
-                            val line = reader.readLine() ?: break
+                        val line = reader.readLine() ?: break
 
-                            val text = line.trim()
+                        totalBytes += line.toByteArray().size + 1
 
-                            if (
-                                text.startsWith(
-                                    "#EXTINF",
-                                    true
+                        if (totalBytes > maxBytes) {
+                            throw Exception("Lista demasiado grande")
+                        }
+
+                        val text = line.trim()
+
+                        if (text.startsWith("#EXTINF", true)) {
+
+                            name = text.substringAfterLast(",")
+                                .trim()
+                                .ifEmpty { "Canal" }
+
+                            group = Regex(
+                                """group-title="([^"]*)""""
+                            )
+                                .find(text)
+                                ?.groupValues
+                                ?.get(1)
+                                ?: "Otros"
+
+                        } else if (
+                            text.startsWith("http://", true) ||
+                            text.startsWith("https://", true)
+                        ) {
+
+                            if (name.isNotEmpty()) {
+
+                                result.add(
+                                    Channel(name, text, group)
                                 )
-                            ) {
 
-                                name = text.substringAfterLast(",")
-                                    .trim()
-                                    .ifEmpty { "Canal" }
-
-                                group = Regex(
-                                    """group-title="([^"]*)""""
-                                )
-                                    .find(text)
-                                    ?.groupValues
-                                    ?.get(1)
-                                    ?: "Otros"
-
-                            } else if (
-                                text.startsWith("http://", true) ||
-                                text.startsWith("https://", true)
-                            ) {
-
-                                if (name.isNotEmpty()) {
-
-                                    result.add(
-                                        Channel(
-                                            name,
-                                            text,
-                                            group
-                                        )
-                                    )
-
-                                    name = ""
-                                }
+                                name = ""
                             }
                         }
                     }
+                }
+
+                if (requestId != loadRequestId) {
+                    throw InterruptedException()
+                }
 
                 if (result.isEmpty()) {
-                    throw Exception("Lista M3U vacía")
+                    throw Exception("El servidor no devolvió canales M3U")
                 }
 
                 runOnUiThread {
 
-                    if (requestId != loadRequestId) {
+                    if (requestId != loadRequestId || isFinishing) {
                         return@runOnUiThread
                     }
 
@@ -353,6 +379,7 @@ class MainActivity : Activity() {
                     showChannels()
 
                     progress.visibility = View.GONE
+                    loadButton.isEnabled = true
 
                     statusText.text =
                         "${channels.size} canales encontrados"
@@ -362,19 +389,20 @@ class MainActivity : Activity() {
 
             } catch (e: InterruptedException) {
 
-                // Descarga cancelada: no mostrar error.
+                // Operación cancelada.
 
             } catch (e: Exception) {
 
                 runOnUiThread {
 
-                    if (requestId != loadRequestId) {
+                    if (requestId != loadRequestId || isFinishing) {
                         return@runOnUiThread
                     }
 
                     progress.visibility = View.GONE
+                    loadButton.isEnabled = true
 
-                    statusText.text = "Error al cargar la lista"
+                    statusText.text = "Error: ${e.message}"
 
                     toast(
                         e.message ?: "Error de conexión"
@@ -382,6 +410,8 @@ class MainActivity : Activity() {
                 }
 
             } finally {
+
+                timeoutTask?.cancel(false)
 
                 connection?.disconnect()
 
@@ -392,9 +422,9 @@ class MainActivity : Activity() {
         }
     }
 
-    // ==================================
+    // =====================================
     // MOSTRAR CANALES
-    // ==================================
+    // =====================================
 
     private fun showChannels() {
 
@@ -421,7 +451,6 @@ class MainActivity : Activity() {
                 text = "📺 ${channel.name}\n${channel.group}"
 
                 textSize = 14f
-
                 setTextColor(white)
 
                 layoutParams =
@@ -482,9 +511,9 @@ class MainActivity : Activity() {
         }
     }
 
-    // ==================================
-    // REPRODUCTOR
-    // ==================================
+    // =====================================
+    // REPRODUCTOR EXOPLAYER
+    // =====================================
 
     private fun playChannel(url: String) {
 
@@ -492,8 +521,7 @@ class MainActivity : Activity() {
 
             if (player == null) {
 
-                player = ExoPlayer.Builder(this)
-                    .build()
+                player = ExoPlayer.Builder(this).build()
 
                 playerView.player = player
 
@@ -534,7 +562,6 @@ class MainActivity : Activity() {
             )
 
             player?.prepare()
-
             player?.play()
 
         } catch (e: Exception) {
@@ -543,9 +570,9 @@ class MainActivity : Activity() {
         }
     }
 
-    // ==================================
+    // =====================================
     // MENSAJES
-    // ==================================
+    // =====================================
 
     private fun toast(message: String) {
 
@@ -556,9 +583,9 @@ class MainActivity : Activity() {
         ).show()
     }
 
-    // ==================================
-    // CERRAR APLICACIÓN
-    // ==================================
+    // =====================================
+    // CERRAR
+    // =====================================
 
     override fun onDestroy() {
 
@@ -567,12 +594,13 @@ class MainActivity : Activity() {
         activeConnection?.disconnect()
         activeConnection = null
 
+        watchdog.shutdownNow()
+        executor.shutdownNow()
+
         playerView.player = null
 
         player?.release()
         player = null
-
-        executor.shutdownNow()
 
         super.onDestroy()
     }
