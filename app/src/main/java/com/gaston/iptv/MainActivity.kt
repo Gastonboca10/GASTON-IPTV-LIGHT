@@ -39,12 +39,14 @@ class MainActivity : Activity() {
             hint = "Pegá la URL del canal"
             setTextColor(Color.WHITE)
             setHintTextColor(Color.GRAY)
-            singleLine = true
+            setSingleLine(true)
         }
 
         val playButton = Button(this).apply {
             text = "▶ REPRODUCIR"
-            setOnClickListener { playChannel() }
+            setOnClickListener {
+                playChannel()
+            }
         }
 
         playerView = PlayerView(this).apply {
@@ -70,7 +72,11 @@ class MainActivity : Activity() {
         val url = urlInput.text.toString().trim()
 
         if (url.isEmpty()) {
-            Toast.makeText(this, "Ingresá una URL", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                "Ingresá una URL",
+                Toast.LENGTH_SHORT
+            ).show()
             return
         }
 
@@ -85,7 +91,11 @@ class MainActivity : Activity() {
             player?.play()
 
         } catch (e: Exception) {
-            Toast.makeText(this, "Error al reproducir", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                "Error al reproducir",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
