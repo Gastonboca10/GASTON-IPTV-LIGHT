@@ -196,7 +196,7 @@ class MainActivity : Activity() {
     ): Button {
         return Button(this).apply {
             text = label
-            textSize = textSize
+            this.textSize = textSize
             isAllCaps = false
             setTextColor(textColor)
             typeface = Typeface.DEFAULT_BOLD
@@ -639,11 +639,8 @@ class MainActivity : Activity() {
         }
 
         val backBtn = makeNeonButton("← VOLVER", Color.parseColor("#25252E"), gold, Color.WHITE, 11f).apply {
-            setOnClickListener {
-                if (currentSection == "series") openSection("series") else showHomeScreen()
-            }
+            setOnClickListener { showHomeScreen() }
         }
-        backBtn.setOnClickListener { showHomeScreen() }
 
         catalogTitle = TextView(this).apply {
             text = when (currentSection) {
