@@ -128,12 +128,14 @@ class MainActivity : Activity() {
 
     private var playerOverlay: FrameLayout? = null
     private var playerView: PlayerView? = null
+    private var playerTopBarView: LinearLayout? = null
     private var playerTitleView: TextView? = null
     private var playerStatusView: TextView? = null
     private var exoPlayer: ExoPlayer? = null
     private var currentPlayUrl: String = ""
     private var fallbackPlayUrl: String? = null
     private var triedAlternativeStream = false
+    private var topBarHideRunnable: Runnable? = null
 
     private val apiExecutor = Executors.newSingleThreadExecutor()
     private val imageExecutor = Executors.newFixedThreadPool(4)
@@ -197,6 +199,7 @@ class MainActivity : Activity() {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             hideSystemBars()
         }
+        showPlayerTopBarTemporarily()
     }
 
     private fun exitPlayerFullscreen() {
@@ -329,6 +332,28 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
 
+        var passwordVisible = false
+        val passwordRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val eyeBtn = makeNeonButton("👁️", Color.parseColor("#221438"), purple, Color.WHITE, 14f).apply {
+            setOnClickListener {
+                passwordVisible = !passwordVisible
+                if (passwordVisible) {
+                    passwordInput?.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    text = "🙈"
+                } else {
+                    passwordInput?.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    text = "👁️"
+                }
+                passwordInput?.setSingleLine(true)
+                passwordInput?.setSelection(passwordInput?.text?.length ?: 0)
+            }
+        }
+        passwordRow.addView(passwordInput, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+        passwordRow.addView(eyeBtn, LinearLayout.LayoutParams(dp(52), dp(44)))
+
         val extractBtn = makeNeonButton("🔍 EXTRAER URL", Color.parseColor("#1B77FF"), cyan).apply {
             setOnClickListener { extractUrlFromInput() }
         }
@@ -360,7 +385,8 @@ class MainActivity : Activity() {
         formCard.addView(profileNameInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         formCard.addView(serverInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         formCard.addView(usernameInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-        formCard.addView(passwordInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        formCard.addView(TextView(this).apply { text = "Password"; setTextColor(textGray); textSize = 12f; setPadding(0, dp(6), 0, 0) })
+        formCard.addView(passwordRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         formCard.addView(connectBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         formCard.addView(clearBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
@@ -757,11 +783,26 @@ class MainActivity : Activity() {
             verticalSpacing = dp(8)
             clipToPadding = false
             setPadding(0, 0, 0, dp(20))
-            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            isFocusable = true
+            isFocusableInTouchMode = true
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            selector = ColorDrawable(Color.TRANSPARENT)
         }
 
         catalogAdapter = CatalogAdapter()
         gridView?.adapter = catalogAdapter
+
+        gridView?.setOnItemClickListener { _, _, position, _ ->
+            val item = visibleEntries.getOrNull(position) ?: return@setOnItemClickListener
+            handleItemClick(item)
+        }
+
+        gridView?.setOnItemLongClickListener { _, _, position, _ ->
+            val item = visibleEntries.getOrNull(position) ?: return@setOnItemLongClickListener true
+            toggleFavorite(item)
+            catalogAdapter?.notifyDataSetChanged()
+            true
+        }
 
         root.addView(gridView, LinearLayout.LayoutParams(-1, 0, 1f))
 
@@ -929,7 +970,8 @@ class MainActivity : Activity() {
                     catalogCount?.text = msg
                     showMessage(catalogMessage, "✅ Contenido cargado.", green)
                     gridView?.postDelayed({
-                        gridView?.getChildAt(0)?.requestFocus()
+                        gridView?.requestFocus()
+                        gridView?.setSelection(0)
                     }, 150)
                 }
             } catch (e: Exception) {
@@ -968,7 +1010,8 @@ class MainActivity : Activity() {
         showMessage(catalogMessage, "💖 Tus favoritos guardados.", green)
         applyCatalogFilter()
         gridView?.postDelayed({
-            gridView?.getChildAt(0)?.requestFocus()
+            gridView?.requestFocus()
+            gridView?.setSelection(0)
         }, 150)
     }
 
@@ -1159,13 +1202,23 @@ class MainActivity : Activity() {
         val epListView = ListView(this).apply {
             divider = ColorDrawable(Color.parseColor("#2A1A40"))
             dividerHeight = dp(1)
-            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            isFocusable = true
+            isFocusableInTouchMode = true
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            selector = ColorDrawable(Color.TRANSPARENT)
         }
         root.addView(epListView, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val seasons = episodes.map { it.season }.distinct()
         var currentSeasonKey = seasons.firstOrNull() ?: ""
         var currentEps: List<EpisodeEntry> = emptyList()
+
+        epListView.setOnItemClickListener { _, _, position, _ ->
+            val ep = currentEps.getOrNull(position) ?: return@setOnItemClickListener
+            val profile = activeProfile ?: return@setOnItemClickListener
+            val url = buildSeriesEpisodeUrl(profile, ep)
+            playMedia(url, "${series.name} - ${ep.title}")
+        }
 
         fun renderEpisodes() {
             currentEps = episodes.filter { it.season == currentSeasonKey }
@@ -1180,7 +1233,7 @@ class MainActivity : Activity() {
                         gravity = Gravity.CENTER_VERTICAL
                         setPadding(dp(10), dp(10), dp(10), dp(10))
                         background = makeFocusableBg(Color.parseColor("#16102A"), Color.parseColor("#2A2040"), cyan)
-                        isFocusable = true
+                        isFocusable = false
                         layoutParams = AbsListView.LayoutParams(-1, -2)
 
                         val titleTv = TextView(this@MainActivity).apply {
@@ -1200,17 +1253,12 @@ class MainActivity : Activity() {
                     val ep = currentEps[position]
                     val titleTv = row.getChildAt(0) as TextView
                     titleTv.text = "Ep ${ep.episodeNum} · ${ep.title}"
-
-                    row.setOnClickListener {
-                        val profile = activeProfile ?: return@setOnClickListener
-                        val url = buildSeriesEpisodeUrl(profile, ep)
-                        playMedia(url, "${series.name} - ${ep.title}")
-                    }
                     return row
                 }
             }
             epListView.postDelayed({
-                epListView.getChildAt(0)?.requestFocus()
+                epListView.requestFocus()
+                epListView.setSelection(0)
             }, 150)
         }
 
@@ -1243,7 +1291,7 @@ class MainActivity : Activity() {
     }
 
     // =====================================
-    // ADAPTADOR DE GRILLA
+    // ADAPTADOR DE GRILLA (NO FOCUSABLE: LO MANEJA EL GRIDVIEW)
     // =====================================
 
     private inner class CatalogAdapter : BaseAdapter() {
@@ -1263,8 +1311,9 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER_HORIZONTAL
                     background = makeFocusableBg(Color.parseColor("#141422"), Color.parseColor("#26263A"), cyan)
                     setPadding(dp(6), dp(6), dp(6), dp(6))
-                    isFocusable = true
+                    isFocusable = false
                     isFocusableInTouchMode = false
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     layoutParams = AbsListView.LayoutParams(-1, -2)
                 }
 
@@ -1317,12 +1366,6 @@ class MainActivity : Activity() {
                 img.setImageResource(android.R.drawable.ic_menu_slideshow)
             }
 
-            card.setOnClickListener { handleItemClick(item) }
-            card.setOnLongClickListener {
-                toggleFavorite(item)
-                catalogAdapter?.notifyDataSetChanged()
-                true
-            }
             fav.setOnClickListener {
                 toggleFavorite(item)
                 catalogAdapter?.notifyDataSetChanged()
@@ -1512,7 +1555,10 @@ class MainActivity : Activity() {
             override fun onPlaybackStateChanged(state: Int) {
                 when (state) {
                     Player.STATE_BUFFERING -> playerStatusView?.text = "⏳ Cargando..."
-                    Player.STATE_READY -> playerStatusView?.text = "▶ Reproduciendo"
+                    Player.STATE_READY -> {
+                        playerStatusView?.text = "▶ Reproduciendo"
+                        showPlayerTopBarTemporarily()
+                    }
                     Player.STATE_ENDED -> playerStatusView?.text = "⏹ Finalizado"
                 }
             }
@@ -1539,8 +1585,28 @@ class MainActivity : Activity() {
                     }
                 }
                 playerStatusView?.text = "❌ No se pudo reproducir"
+                showPlayerTopBarTemporarily()
             }
         })
+    }
+
+    private fun showPlayerTopBarTemporarily() {
+        val bar = playerTopBarView ?: return
+        bar.visibility = View.VISIBLE
+        topBarHideRunnable?.let { bar.removeCallbacks(it) }
+        val r = Runnable {
+            if (playerOverlay != null) {
+                playerTopBarView?.visibility = View.GONE
+            }
+        }
+        topBarHideRunnable = r
+        bar.postDelayed(r, 3000)
+    }
+
+    private fun hidePlayerTopBar() {
+        topBarHideRunnable?.let { playerTopBarView?.removeCallbacks(it) }
+        topBarHideRunnable = null
+        playerTopBarView?.visibility = View.GONE
     }
 
     private fun playMedia(url: String, title: String, fallbackUrl: String? = null) {
@@ -1606,12 +1672,18 @@ class MainActivity : Activity() {
         overlay.addView(pv)
         overlay.addView(topBar)
 
+        overlay.setOnTouchListener { _, _ ->
+            showPlayerTopBarTemporarily()
+            false
+        }
+
         playerOverlay = overlay
         playerView = pv
+        playerTopBarView = topBar
         rootFrame.addView(overlay)
 
-        // Entra automáticamente en pantalla completa + horizontal
         enterPlayerFullscreen()
+        showPlayerTopBarTemporarily()
 
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
@@ -1619,18 +1691,19 @@ class MainActivity : Activity() {
         exoPlayer?.prepare()
         exoPlayer?.play()
 
-        // En TV / TV Box el foco va al reproductor para que OK / Play-Pause funcione
         pv.postDelayed({ pv.requestFocus() }, 100)
     }
 
     private fun closePlayerIfOpen() {
         if (playerOverlay == null) return
+        hidePlayerTopBar()
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
         playerView?.player = null
         rootFrame.removeView(playerOverlay)
         playerOverlay = null
         playerView = null
+        playerTopBarView = null
         exitPlayerFullscreen()
     }
 
@@ -1645,15 +1718,22 @@ class MainActivity : Activity() {
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                     KeyEvent.KEYCODE_HEADSETHOOK -> {
                         exoPlayer?.let { if (it.isPlaying) it.pause() else it.play() }
+                        showPlayerTopBarTemporarily()
                         return true
                     }
                     KeyEvent.KEYCODE_MEDIA_STOP -> {
                         exoPlayer?.pause()
+                        showPlayerTopBarTemporarily()
                         return true
                     }
-                    KeyEvent.KEYCODE_MENU -> {
-                        togglePlayerOrientation()
-                        return true
+                    KeyEvent.KEYCODE_MENU,
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT,
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        showPlayerTopBarTemporarily()
                     }
                 }
             }
