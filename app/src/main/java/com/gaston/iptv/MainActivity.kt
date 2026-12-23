@@ -89,6 +89,9 @@ class MainActivity : Activity() {
     private val textGray = Color.parseColor("#B8AEC9")
     private val chipBg = Color.parseColor("#221438")
 
+    // URL del control.json en tu repo (reemplazá Gastonboca10/GASTON-IPTV-LIGHT si cambia)
+    private val CONTROL_URL = "https://raw.githubusercontent.com/Gastonboca10/GASTON-IPTV-LIGHT/main/control.json"
+
     private lateinit var rootFrame: FrameLayout
     private lateinit var currentScreen: FrameLayout
     private var currentRoute = "login"
@@ -159,10 +162,157 @@ class MainActivity : Activity() {
 
         rootFrame.setBackgroundColor(bgDark)
         setContentView(rootFrame)
-        showLoginScreen()
+
+        // Primero validamos PIN remoto; si pasa, muestra login
+        checkRemotePinAndStart()
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    // =====================================
+    // PIN REMOTO
+    // =====================================
+
+    private fun checkRemotePinAndStart() {
+        apiExecutor.execute {
+            var activo = true
+            var pinRemoto = prefs.getString("last_remote_pin", "") ?: ""
+            var mensajeBloqueo = "Acceso bloqueado por el administrador"
+            var onlineOk = false
+
+            try {
+                val body = httpGet(CONTROL_URL)
+                val json = JSONObject(body)
+                activo = json.optBoolean("activo", true)
+                pinRemoto = json.optString("pin", pinRemoto).trim()
+                mensajeBloqueo = json.optString("mensaje", mensajeBloqueo)
+                onlineOk = true
+                prefs.edit().putString("last_remote_pin", pinRemoto).apply()
+            } catch (_: Exception) {
+                // Sin internet: usamos último estado guardado
+                activo = prefs.getBoolean("last_remote_active", true)
+                pinRemoto = prefs.getString("last_remote_pin", "") ?: ""
+            }
+
+            if (onlineOk) {
+                prefs.edit().putBoolean("last_remote_active", activo).apply()
+            }
+
+            runOnUiThread {
+                if (!activo) {
+                    showBlockedScreen(mensajeBloqueo)
+                    return@runOnUiThread
+                }
+
+                if (pinRemoto.isBlank()) {
+                    showLoginScreen()
+                    return@runOnUiThread
+                }
+
+                val savedPin = prefs.getString("validated_pin", "") ?: ""
+                if (savedPin == pinRemoto) {
+                    showLoginScreen()
+                } else {
+                    showPinScreen(pinRemoto)
+                }
+            }
+        }
+    }
+
+    private fun showBlockedScreen(msg: String) {
+        currentRoute = "blocked"
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(bgDark)
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+        }
+
+        root.addView(TextView(this).apply {
+            text = "⛔ ACCESO BLOQUEADO"
+            textSize = 24f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(pink)
+            gravity = Gravity.CENTER
+        })
+
+        root.addView(TextView(this).apply {
+            text = msg
+            textSize = 15f
+            setTextColor(textWhite)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(14), 0, dp(20))
+        })
+
+        currentScreen = FrameLayout(this)
+        currentScreen.addView(root, FrameLayout.LayoutParams(-1, -1))
+        rootFrame.removeAllViews()
+        rootFrame.addView(currentScreen)
+    }
+
+    private fun showPinScreen(remotePin: String) {
+        currentRoute = "pin"
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(bgDark)
+            setPadding(dp(22), dp(22), dp(22), dp(22))
+        }
+
+        root.addView(TextView(this).apply {
+            text = "GASTON IPTV"
+            textSize = 26f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(green)
+            gravity = Gravity.CENTER
+            setShadowLayer(8f, 0f, 0f, cyan)
+        })
+
+        root.addView(TextView(this).apply {
+            text = "🔒 Ingresá el PIN de acceso"
+            textSize = 16f
+            setTextColor(textWhite)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(12))
+        })
+
+        val pinInput = makeInputEditText("PIN").apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            gravity = Gravity.CENTER
+            textSize = 20f
+        }
+
+        val msg = TextView(this).apply {
+            visibility = View.GONE
+            setTextColor(pink)
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(8))
+        }
+
+        val btn = makeNeonButton("✅ ENTRAR", Color.parseColor("#7AC70C"), green, Color.parseColor("#06120A"), 16f).apply {
+            setOnClickListener {
+                val entered = pinInput.text.toString().trim()
+                if (entered == remotePin) {
+                    prefs.edit().putString("validated_pin", entered).apply()
+                    showLoginScreen()
+                } else {
+                    msg.visibility = View.VISIBLE
+                    msg.text = "❌ PIN incorrecto"
+                }
+            }
+        }
+
+        root.addView(pinInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        root.addView(msg)
+        root.addView(btn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
+        currentScreen = FrameLayout(this)
+        currentScreen.addView(root, FrameLayout.LayoutParams(-1, -1))
+        rootFrame.removeAllViews()
+        rootFrame.addView(currentScreen)
+        pinInput.requestFocus()
+    }
 
     // =====================================
     // PANTALLA COMPLETA / BARRAS / ORIENTACIÓN
@@ -1291,7 +1441,7 @@ class MainActivity : Activity() {
     }
 
     // =====================================
-    // ADAPTADOR DE GRILLA (NO FOCUSABLE: LO MANEJA EL GRIDVIEW)
+    // ADAPTADOR DE GRILLA
     // =====================================
 
     private inner class CatalogAdapter : BaseAdapter() {
@@ -1752,6 +1902,7 @@ class MainActivity : Activity() {
             return
         }
         when (currentRoute) {
+            "pin", "blocked" -> super.onBackPressed()
             "series_detail" -> openSection("series")
             "catalog" -> showHomeScreen()
             "home" -> showLoginScreen()
