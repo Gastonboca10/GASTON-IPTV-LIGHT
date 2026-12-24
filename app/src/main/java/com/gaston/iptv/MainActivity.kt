@@ -78,7 +78,7 @@ data class EpisodeEntry(
 
 data class ContinueItem(
     val key: String,
-    val type: String, // "movie" o "series_ep"
+    val type: String,
     val title: String,
     val positionMs: Long,
     val durationMs: Long,
@@ -851,7 +851,7 @@ class MainActivity : Activity() {
     }
 
     // =====================================
-    // CONTINUAR VIENDO (CON LISTVIEW Y BORRADO)
+    // CONTINUAR VIENDO (CON BAJADA DIRECTA A BOTONES)
     // =====================================
 
     private fun loadContinueList(): MutableList<ContinueItem> {
@@ -981,7 +981,7 @@ class MainActivity : Activity() {
         dialog.addView(listView, LinearLayout.LayoutParams(-1, 0, 1f))
         dialog.addView(emptyView, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        var currentList = loadContinueList().toMutableList()
+        val currentList = loadContinueList().toMutableList()
 
         fun refresh() {
             if (currentList.isEmpty()) {
@@ -991,35 +991,6 @@ class MainActivity : Activity() {
                 emptyView.visibility = View.GONE
                 listView.visibility = View.VISIBLE
             }
-            listView.adapter = object : BaseAdapter() {
-                override fun getCount(): Int = currentList.size
-                override fun getItem(position: Int): Any = currentList[position]
-                override fun getItemId(position: Int): Long = position.toLong()
-
-                override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-                    val row = convertView as? LinearLayout ?: LinearLayout(this@MainActivity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        background = makeFocusableBg(Color.parseColor("#16102A"), Color.parseColor("#2A2040"), cyan)
-                        setPadding(dp(12), dp(12), dp(8), dp(12))
-                        isFocusable = false
-                        layoutParams = AbsListView.LayoutParams(-1, -2)
-                    }
-
-                    val texts = row.getChildAt(0) as LinearLayout
-                    val titleTv = texts.getChildAt(0) as TextView
-                    val subTv = texts.getChildAt(1) as TextView
-                    val delTv = row.getChildAt(1) as TextView
-
-                    val c = currentList[position]
-                    titleTv.text = c.title
-                    val prog = formatTime(c.positionMs) + " / " + formatTime(c.durationMs)
-                    subTv.text = "▶ Continuar desde $prog"
-                    delTv.text = "❌"
-                    return row
-                }
-            }
-            // Creamos fila una sola vez con 2 hijos
             listView.adapter = object : BaseAdapter() {
                 override fun getCount(): Int = currentList.size
                 override fun getItem(position: Int): Any = currentList[position]
@@ -1112,11 +1083,52 @@ class MainActivity : Activity() {
         btnRow.addView(closeBtn, LinearLayout.LayoutParams(0, -2, 1f))
         dialog.addView(btnRow)
 
+        // ==== BAJAR DIRECTO DEL ÚLTIMO ÍTEM A LOS BOTONES ====
+        listView.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (listView.count > 0 && listView.selectedItemPosition >= listView.count - 1) {
+                    val target = if (currentList.isNotEmpty()) clearAllBtn else closeBtn
+                    target.requestFocus()
+                    return@setOnKeyListener true
+                }
+            }
+            false
+        }
+
+        // ==== SUBIR DESDE LOS BOTONES AL ÚLTIMO ÍTEM ====
+        clearAllBtn.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                if (listView.visibility == View.VISIBLE && listView.count > 0) {
+                    listView.requestFocus()
+                    listView.setSelection(listView.count - 1)
+                    return@setOnKeyListener true
+                }
+            }
+            false
+        }
+        closeBtn.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                if (listView.visibility == View.VISIBLE && listView.count > 0) {
+                    listView.requestFocus()
+                    listView.setSelection(listView.count - 1)
+                    return@setOnKeyListener true
+                }
+            }
+            false
+        }
+
         fullOverlay.addView(dialog)
         movieDialogView = fullOverlay
         rootFrame.addView(fullOverlay)
 
-        listView.postDelayed({ listView.requestFocus() }, 100)
+        listView.postDelayed({
+            if (listView.visibility == View.VISIBLE && listView.count > 0) {
+                listView.requestFocus()
+                listView.setSelection(0)
+            } else {
+                clearAllBtn.requestFocus()
+            }
+        }, 100)
     }
 
     private fun resumeContinueItem(c: ContinueItem) {
