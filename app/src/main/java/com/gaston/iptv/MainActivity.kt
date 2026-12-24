@@ -12,6 +12,8 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -74,6 +76,20 @@ data class EpisodeEntry(
     val image: String
 )
 
+data class ContinueItem(
+    val key: String,
+    val type: String, // "movie" o "series_ep"
+    val title: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val movieId: String = "",
+    val seriesId: String = "",
+    val episodeId: String = "",
+    val episodeTitle: String = "",
+    val season: String = "",
+    val containerExt: String = "mp4"
+)
+
 class MainActivity : Activity() {
 
     private val bgDark = Color.parseColor("#0A0014")
@@ -133,11 +149,22 @@ class MainActivity : Activity() {
     private var playerTopBarView: LinearLayout? = null
     private var playerTitleView: TextView? = null
     private var playerStatusView: TextView? = null
+    private var playerSeekInfoView: TextView? = null
     private var exoPlayer: ExoPlayer? = null
     private var currentPlayUrl: String = ""
     private var fallbackPlayUrl: String? = null
     private var triedAlternativeStream = false
     private var topBarHideRunnable: Runnable? = null
+    private var seekInfoHideRunnable: Runnable? = null
+
+    // Zapping en TV en vivo (dentro de la carpeta visible)
+    private var liveZapList: List<MediaEntry> = emptyList()
+    private var liveZapIndex: Int = -1
+
+    // Continuar viendo
+    private var currentContinueItem: ContinueItem? = null
+    private var savePositionRunnable: Runnable? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val apiExecutor = Executors.newSingleThreadExecutor()
     private val imageExecutor = Executors.newFixedThreadPool(4)
@@ -810,15 +837,221 @@ class MainActivity : Activity() {
         val btnFavs = makeNeonButton("💖 FAVORITOS", Color.parseColor("#4A1E32"), gold, Color.WHITE, 17f).apply {
             setOnClickListener { openSection("favorites") }
         }
+        val btnContinue = makeNeonButton("🕒 CONTINUAR VIENDO", Color.parseColor("#20354A"), cyan, Color.WHITE, 15f).apply {
+            setOnClickListener { showContinueListDialog() }
+        }
 
         listOf(btnLive, btnMovies, btnSeries, btnFavs).forEach {
-            root.addView(it, LinearLayout.LayoutParams(-1, dp(64)).apply { bottomMargin = dp(12) })
+            root.addView(it, LinearLayout.LayoutParams(-1, dp(60)).apply { bottomMargin = dp(10) })
         }
+        root.addView(btnContinue, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(4) })
 
         currentScreen.addView(root, FrameLayout.LayoutParams(-1, -1))
         rootFrame.removeAllViews()
         rootFrame.addView(currentScreen)
         btnLive.requestFocus()
+    }
+
+    // =====================================
+    // CONTINUAR VIENDO
+    // =====================================
+
+    private fun loadContinueList(): MutableList<ContinueItem> {
+        val list = mutableListOf<ContinueItem>()
+        val raw = prefs.getString("continue_list", "[]") ?: "[]"
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                list.add(
+                    ContinueItem(
+                        key = o.optString("key"),
+                        type = o.optString("type"),
+                        title = o.optString("title"),
+                        positionMs = o.optLong("positionMs", 0L),
+                        durationMs = o.optLong("durationMs", 0L),
+                        movieId = o.optString("movieId"),
+                        seriesId = o.optString("seriesId"),
+                        episodeId = o.optString("episodeId"),
+                        episodeTitle = o.optString("episodeTitle"),
+                        season = o.optString("season"),
+                        containerExt = o.optString("containerExt", "mp4")
+                    )
+                )
+            }
+        } catch (_: Exception) {}
+        return list
+    }
+
+    private fun saveContinueList(list: List<ContinueItem>) {
+        val arr = JSONArray()
+        list.forEach { c ->
+            arr.put(JSONObject().apply {
+                put("key", c.key)
+                put("type", c.type)
+                put("title", c.title)
+                put("positionMs", c.positionMs)
+                put("durationMs", c.durationMs)
+                put("movieId", c.movieId)
+                put("seriesId", c.seriesId)
+                put("episodeId", c.episodeId)
+                put("episodeTitle", c.episodeTitle)
+                put("season", c.season)
+                put("containerExt", c.containerExt)
+            })
+        }
+        prefs.edit().putString("continue_list", arr.toString()).apply()
+    }
+
+    private fun upsertContinue(item: ContinueItem) {
+        val list = loadContinueList()
+        list.removeAll { it.key == item.key }
+        if (item.positionMs > 5000) {
+            list.add(0, item)
+        }
+        while (list.size > 20) list.removeAt(list.size - 1)
+        saveContinueList(list)
+    }
+
+    private fun removeContinueByKey(key: String) {
+        val list = loadContinueList()
+        list.removeAll { it.key == key }
+        saveContinueList(list)
+    }
+
+    private fun getContinueByKey(key: String): ContinueItem? {
+        return loadContinueList().firstOrNull { it.key == key }
+    }
+
+    private fun formatTime(ms: Long): String {
+        val totalSec = (ms / 1000).coerceAtLeast(0)
+        val h = totalSec / 3600
+        val m = (totalSec % 3600) / 60
+        val s = totalSec % 60
+        return if (h > 0) String.format("%d:%02d:%02d", h, m, s)
+        else String.format("%02d:%02d", m, s)
+    }
+
+    private fun showContinueListDialog() {
+        closeMovieDialog()
+
+        val list = loadContinueList()
+        val fullOverlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#CC000000"))
+            isClickable = true
+            isFocusable = true
+            layoutParams = FrameLayout.LayoutParams(-1, -1)
+        }
+
+        val dialog = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makeRoundedBg(panelDark, pink, 1, 12)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply {
+                leftMargin = dp(16)
+                rightMargin = dp(16)
+            }
+        }
+
+        dialog.addView(TextView(this).apply {
+            text = "🕒 CONTINUAR VIENDO"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(cyan)
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        if (list.isEmpty()) {
+            dialog.addView(TextView(this).apply {
+                text = "Todavía no miraste ninguna película o serie."
+                setTextColor(textGray)
+                textSize = 13f
+                setPadding(0, 0, 0, dp(12))
+            })
+        } else {
+            val scroll = ScrollView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(-1, dp(320))
+            }
+            val itemsContainer = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+
+            list.forEach { c ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = makeFocusableBg(Color.parseColor("#16102A"), Color.parseColor("#2A2040"), cyan)
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+                }
+
+                val title = TextView(this).apply {
+                    text = c.title
+                    setTextColor(Color.WHITE)
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                }
+                val sub = TextView(this).apply {
+                    val prog = formatTime(c.positionMs) + " / " + formatTime(c.durationMs)
+                    text = "▶ Continuar desde $prog"
+                    setTextColor(green)
+                    textSize = 12f
+                    setPadding(0, dp(4), 0, 0)
+                }
+
+                row.addView(title)
+                row.addView(sub)
+
+                row.setOnClickListener {
+                    closeMovieDialog()
+                    resumeContinueItem(c)
+                }
+                itemsContainer.addView(row)
+            }
+
+            scroll.addView(itemsContainer)
+            dialog.addView(scroll)
+        }
+
+        val closeBtn = makeNeonButton("❌ CERRAR", Color.parseColor("#2A2A33"), gold, Color.WHITE, 12f).apply {
+            setOnClickListener { closeMovieDialog() }
+        }
+        dialog.addView(closeBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
+        fullOverlay.addView(dialog)
+        movieDialogView = fullOverlay
+        rootFrame.addView(fullOverlay)
+        closeBtn.requestFocus()
+    }
+
+    private fun resumeContinueItem(c: ContinueItem) {
+        val profile = activeProfile ?: return
+        when (c.type) {
+            "movie" -> {
+                val entry = MediaEntry(
+                    id = c.movieId,
+                    name = c.title,
+                    icon = "",
+                    category = "",
+                    type = "movie",
+                    containerExt = c.containerExt
+                )
+                val url = buildMovieUrl(profile, entry)
+                playMedia(url, c.title, null, c, c.positionMs)
+            }
+            "series_ep" -> {
+                val ep = EpisodeEntry(
+                    id = c.episodeId,
+                    title = c.episodeTitle,
+                    season = c.season,
+                    episodeNum = "",
+                    containerExt = c.containerExt,
+                    duration = "",
+                    image = ""
+                )
+                val url = buildSeriesEpisodeUrl(profile, ep)
+                playMedia(url, c.title, null, c, c.positionMs)
+            }
+        }
     }
 
     // =====================================
@@ -941,7 +1174,7 @@ class MainActivity : Activity() {
 
         gridView?.setOnItemClickListener { _, _, position, _ ->
             val item = visibleEntries.getOrNull(position) ?: return@setOnItemClickListener
-            handleItemClick(item)
+            handleItemClick(item, position)
         }
 
         gridView?.setOnItemLongClickListener { _, _, position, _ ->
@@ -1162,10 +1395,12 @@ class MainActivity : Activity() {
         }, 150)
     }
 
-    private fun handleItemClick(item: MediaEntry) {
+    private fun handleItemClick(item: MediaEntry, position: Int) {
         val profile = activeProfile ?: return
         when (item.type) {
             "live" -> {
+                liveZapList = visibleEntries.toList()
+                liveZapIndex = position
                 val primary = buildLiveUrl(profile, item.id, "m3u8")
                 val fallback = buildLiveUrl(profile, item.id, "ts")
                 playMedia(primary, item.name, fallback)
@@ -1210,14 +1445,42 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, dp(12))
         })
 
+        val existingContinue = getContinueByKey("movie:${item.id}")
+
         val playBtn = makeNeonButton("▶️ REPRODUCIR", Color.parseColor("#7AC70C"), green, Color.parseColor("#06120A"), 14f).apply {
             setOnClickListener {
                 closeMovieDialog()
                 val profile = activeProfile ?: return@setOnClickListener
                 val url = buildMovieUrl(profile, item)
-                playMedia(url, item.name)
+                val contItem = ContinueItem(
+                    key = "movie:${item.id}",
+                    type = "movie",
+                    title = item.name,
+                    positionMs = 0L,
+                    durationMs = 0L,
+                    movieId = item.id,
+                    containerExt = item.containerExt
+                )
+                playMedia(url, item.name, null, contItem)
             }
         }
+
+        val continueBtn = if (existingContinue != null) {
+            makeNeonButton(
+                "⏯️ CONTINUAR (${formatTime(existingContinue.positionMs)})",
+                Color.parseColor("#1B77FF"),
+                cyan,
+                Color.WHITE,
+                13f
+            ).apply {
+                setOnClickListener {
+                    closeMovieDialog()
+                    val profile = activeProfile ?: return@setOnClickListener
+                    val url = buildMovieUrl(profile, item)
+                    playMedia(url, item.name, null, existingContinue, existingContinue.positionMs)
+                }
+            }
+        } else null
 
         val favBtn = makeNeonButton(
             if (isFavorite(item)) "💖 QUITAR FAVORITO" else "🤍 AGREGAR FAVORITO",
@@ -1236,6 +1499,9 @@ class MainActivity : Activity() {
             setOnClickListener { closeMovieDialog() }
         }
 
+        if (continueBtn != null) {
+            dialog.addView(continueBtn, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
         dialog.addView(playBtn, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         dialog.addView(favBtn, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         dialog.addView(closeBtn, LinearLayout.LayoutParams(-1, -2))
@@ -1243,7 +1509,7 @@ class MainActivity : Activity() {
         fullOverlay.addView(dialog)
         movieDialogView = fullOverlay
         rootFrame.addView(fullOverlay)
-        playBtn.requestFocus()
+        if (continueBtn != null) continueBtn.requestFocus() else playBtn.requestFocus()
     }
 
     private fun closeMovieDialog() {
@@ -1364,7 +1630,21 @@ class MainActivity : Activity() {
             val ep = currentEps.getOrNull(position) ?: return@setOnItemClickListener
             val profile = activeProfile ?: return@setOnItemClickListener
             val url = buildSeriesEpisodeUrl(profile, ep)
-            playMedia(url, "${series.name} - ${ep.title}")
+            val title = "${series.name} - ${ep.title}"
+            val existing = getContinueByKey("series_ep:${ep.id}")
+            val contItem = existing ?: ContinueItem(
+                key = "series_ep:${ep.id}",
+                type = "series_ep",
+                title = title,
+                positionMs = 0L,
+                durationMs = 0L,
+                seriesId = series.id,
+                episodeId = ep.id,
+                episodeTitle = ep.title,
+                season = ep.season,
+                containerExt = ep.containerExt
+            )
+            playMedia(url, title, null, contItem, existing?.positionMs ?: 0L)
         }
 
         fun renderEpisodes() {
@@ -1706,7 +1986,10 @@ class MainActivity : Activity() {
                         playerStatusView?.text = "▶ Reproduciendo"
                         showPlayerTopBarTemporarily()
                     }
-                    Player.STATE_ENDED -> playerStatusView?.text = "⏹ Finalizado"
+                    Player.STATE_ENDED -> {
+                        playerStatusView?.text = "⏹ Finalizado"
+                        currentContinueItem?.let { removeContinueByKey(it.key) }
+                    }
                 }
             }
 
@@ -1756,13 +2039,108 @@ class MainActivity : Activity() {
         playerTopBarView?.visibility = View.GONE
     }
 
-    private fun playMedia(url: String, title: String, fallbackUrl: String? = null) {
+    private fun showSeekInfo(text: String) {
+        val view = playerSeekInfoView ?: return
+        view.text = text
+        view.visibility = View.VISIBLE
+        seekInfoHideRunnable?.let { view.removeCallbacks(it) }
+        val r = Runnable {
+            playerSeekInfoView?.visibility = View.GONE
+        }
+        seekInfoHideRunnable = r
+        view.postDelayed(r, 2000)
+    }
+
+    private fun hideSeekInfo() {
+        seekInfoHideRunnable?.let { playerSeekInfoView?.removeCallbacks(it) }
+        seekInfoHideRunnable = null
+        playerSeekInfoView?.visibility = View.GONE
+    }
+
+    private fun doSeek(deltaMs: Long) {
+        val player = exoPlayer ?: return
+        val dur = if (player.duration > 0) player.duration else Long.MAX_VALUE
+        val newPos = (player.currentPosition + deltaMs).coerceIn(0L, dur)
+        player.seekTo(newPos)
+        val sign = if (deltaMs >= 0) "+" else "-"
+        val label = "$sign${kotlin.math.abs(deltaMs) / 1000}s  |  ${formatTime(newPos)} / ${formatTime(if (player.duration > 0) player.duration else 0L)}"
+        showSeekInfo(label)
+        showPlayerTopBarTemporarily()
+    }
+
+    // =====================================
+    // ZAPPING TV EN VIVO
+    // =====================================
+
+    private fun zapLive(delta: Int) {
+        if (liveZapList.isEmpty()) return
+        val newIndex = liveZapIndex + delta
+        if (newIndex !in liveZapList.indices) return
+        liveZapIndex = newIndex
+        val ch = liveZapList[newIndex]
+        val profile = activeProfile ?: return
+        val primary = buildLiveUrl(profile, ch.id, "m3u8")
+        val fallback = buildLiveUrl(profile, ch.id, "ts")
+
+        // Reusamos el overlay y solo cambiamos el media
+        currentPlayUrl = primary
+        fallbackPlayUrl = fallback
+        triedAlternativeStream = false
+        currentContinueItem = null
+
+        playerTitleView?.text = "📺 ${ch.name}"
+        playerStatusView?.text = "⏳ Cargando..."
+        showSeekInfo("📺 ${ch.name}")
+        showPlayerTopBarTemporarily()
+
+        exoPlayer?.stop()
+        exoPlayer?.clearMediaItems()
+        exoPlayer?.setMediaItem(MediaItem.fromUri(primary))
+        exoPlayer?.prepare()
+        exoPlayer?.play()
+    }
+
+    private fun startPeriodicPositionSave() {
+        stopPeriodicPositionSave()
+        val r = object : Runnable {
+            override fun run() {
+                saveCurrentPosition()
+                mainHandler.postDelayed(this, 5000)
+            }
+        }
+        savePositionRunnable = r
+        mainHandler.postDelayed(r, 5000)
+    }
+
+    private fun stopPeriodicPositionSave() {
+        savePositionRunnable?.let { mainHandler.removeCallbacks(it) }
+        savePositionRunnable = null
+    }
+
+    private fun saveCurrentPosition() {
+        val item = currentContinueItem ?: return
+        val player = exoPlayer ?: return
+        val pos = player.currentPosition
+        val dur = player.duration.coerceAtLeast(0)
+        if (pos > 5000 && (dur == 0L || pos < dur - 5000)) {
+            upsertContinue(item.copy(positionMs = pos, durationMs = dur))
+        }
+    }
+
+    private fun playMedia(
+        url: String,
+        title: String,
+        fallbackUrl: String? = null,
+        continueItem: ContinueItem? = null,
+        startPositionMs: Long = 0L
+    ) {
         closePlayerIfOpen()
         ensurePlayer()
 
         currentPlayUrl = url
         fallbackPlayUrl = fallbackUrl
         triedAlternativeStream = false
+        currentContinueItem = continueItem
 
         val overlay = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -1792,25 +2170,20 @@ class MainActivity : Activity() {
             setOnClickListener { closePlayerIfOpen() }
         }
 
+        val prevChBtn = makeNeonButton("⏮️", Color.parseColor("#33000000"), cyan, Color.WHITE, 14f).apply {
+            setOnClickListener { zapLive(-1) }
+        }
+
         val rewindBtn = makeNeonButton("⏪ 10s", Color.parseColor("#33000000"), cyan, Color.WHITE, 12f).apply {
-            setOnClickListener {
-                exoPlayer?.let {
-                    val pos = (it.currentPosition - 10000).coerceAtLeast(0)
-                    it.seekTo(pos)
-                }
-                showPlayerTopBarTemporarily()
-            }
+            setOnClickListener { doSeek(-10000) }
         }
 
         val forwardBtn = makeNeonButton("10s ⏩", Color.parseColor("#33000000"), cyan, Color.WHITE, 12f).apply {
-            setOnClickListener {
-                exoPlayer?.let {
-                    val dur = if (it.duration > 0) it.duration else Long.MAX_VALUE
-                    val pos = (it.currentPosition + 10000).coerceAtMost(dur)
-                    it.seekTo(pos)
-                }
-                showPlayerTopBarTemporarily()
-            }
+            setOnClickListener { doSeek(10000) }
+        }
+
+        val nextChBtn = makeNeonButton("⏭️", Color.parseColor("#33000000"), cyan, Color.WHITE, 14f).apply {
+            setOnClickListener { zapLive(1) }
         }
 
         playerTitleView = TextView(this).apply {
@@ -1834,15 +2207,36 @@ class MainActivity : Activity() {
             setOnClickListener { togglePlayerOrientation() }
         }
 
+        val isLive = liveZapList.isNotEmpty() && liveZapIndex >= 0
+
         topBar.addView(backBtn)
+        if (isLive) {
+            topBar.addView(prevChBtn)
+            topBar.addView(nextChBtn)
+        } else {
+            topBar.addView(rewindBtn)
+            topBar.addView(forwardBtn)
+        }
         topBar.addView(playerTitleView)
         topBar.addView(playerStatusView)
-        topBar.addView(rewindBtn)
-        topBar.addView(forwardBtn)
         topBar.addView(fullscreenBtn)
+
+        playerSeekInfoView = TextView(this).apply {
+            visibility = View.GONE
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#AA000000"))
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            layoutParams = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dp(40)
+            }
+        }
 
         overlay.addView(pv)
         overlay.addView(topBar)
+        overlay.addView(playerSeekInfoView)
 
         overlay.setOnTouchListener { _, _ ->
             showPlayerTopBarTemporarily()
@@ -1860,15 +2254,23 @@ class MainActivity : Activity() {
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
         exoPlayer?.setMediaItem(MediaItem.fromUri(url))
+        if (startPositionMs > 0) {
+            exoPlayer?.seekTo(startPositionMs)
+        }
         exoPlayer?.prepare()
         exoPlayer?.play()
+
+        startPeriodicPositionSave()
 
         pv.postDelayed({ pv.requestFocus() }, 100)
     }
 
     private fun closePlayerIfOpen() {
         if (playerOverlay == null) return
+        saveCurrentPosition()
+        stopPeriodicPositionSave()
         hidePlayerTopBar()
+        hideSeekInfo()
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
         playerView?.player = null
@@ -1876,6 +2278,10 @@ class MainActivity : Activity() {
         playerOverlay = null
         playerView = null
         playerTopBarView = null
+        playerSeekInfoView = null
+        currentContinueItem = null
+        liveZapList = emptyList()
+        liveZapIndex = -1
         exitPlayerFullscreen()
     }
 
@@ -1886,6 +2292,7 @@ class MainActivity : Activity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             if (playerOverlay != null) {
+                val isLiveMode = liveZapList.isNotEmpty() && liveZapIndex >= 0
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                     KeyEvent.KEYCODE_HEADSETHOOK -> {
@@ -1899,28 +2306,35 @@ class MainActivity : Activity() {
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        exoPlayer?.let {
-                            val pos = (it.currentPosition - 10000).coerceAtLeast(0)
-                            it.seekTo(pos)
+                        if (isLiveMode) {
+                            zapLive(-1)
+                        } else {
+                            doSeek(-10000)
                         }
-                        showPlayerTopBarTemporarily()
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        exoPlayer?.let {
-                            val dur = if (it.duration > 0) it.duration else Long.MAX_VALUE
-                            val pos = (it.currentPosition + 10000).coerceAtMost(dur)
-                            it.seekTo(pos)
+                        if (isLiveMode) {
+                            zapLive(1)
+                        } else {
+                            doSeek(10000)
                         }
-                        showPlayerTopBarTemporarily()
                         return true
                     }
                     KeyEvent.KEYCODE_MENU,
                     KeyEvent.KEYCODE_DPAD_CENTER,
-                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_ENTER -> {
+                        showPlayerTopBarTemporarily()
+                        return true
+                    }
                     KeyEvent.KEYCODE_DPAD_UP,
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        showPlayerTopBarTemporarily()
+                        if (isLiveMode) {
+                            if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) zapLive(-1) else zapLive(1)
+                        } else {
+                            showPlayerTopBarTemporarily()
+                        }
+                        return true
                     }
                 }
             }
@@ -1945,6 +2359,11 @@ class MainActivity : Activity() {
             "home" -> showLoginScreen()
             else -> super.onBackPressed()
         }
+    }
+
+    override fun onPause() {
+        saveCurrentPosition()
+        super.onPause()
     }
 
     override fun onStop() {
