@@ -16,6 +16,7 @@
         android:allowBackup="false"
         android:icon="@drawable/gaston_icon"
         android:roundIcon="@drawable/gaston_icon"
+        android:banner="@drawable/gaston_banner"
         android:label="GASTON IPTV"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true"
