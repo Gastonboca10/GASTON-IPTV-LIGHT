@@ -89,7 +89,6 @@ class MainActivity : Activity() {
     private val textGray = Color.parseColor("#B8AEC9")
     private val chipBg = Color.parseColor("#221438")
 
-    // URL del control.json en tu repo (reemplazá Gastonboca10/GASTON-IPTV-LIGHT si cambia)
     private val CONTROL_URL = "https://raw.githubusercontent.com/Gastonboca10/GASTON-IPTV-LIGHT/main/control.json"
 
     private lateinit var rootFrame: FrameLayout
@@ -163,7 +162,6 @@ class MainActivity : Activity() {
         rootFrame.setBackgroundColor(bgDark)
         setContentView(rootFrame)
 
-        // Primero validamos PIN remoto; si pasa, muestra login
         checkRemotePinAndStart()
     }
 
@@ -189,7 +187,6 @@ class MainActivity : Activity() {
                 onlineOk = true
                 prefs.edit().putString("last_remote_pin", pinRemoto).apply()
             } catch (_: Exception) {
-                // Sin internet: usamos último estado guardado
                 activo = prefs.getBoolean("last_remote_active", true)
                 pinRemoto = prefs.getString("last_remote_pin", "") ?: ""
             }
@@ -1750,7 +1747,7 @@ class MainActivity : Activity() {
             }
         }
         topBarHideRunnable = r
-        bar.postDelayed(r, 3000)
+        bar.postDelayed(r, 5000)
     }
 
     private fun hidePlayerTopBar() {
@@ -1774,6 +1771,8 @@ class MainActivity : Activity() {
 
         val pv = PlayerView(this).apply {
             useController = true
+            controllerShowTimeoutMs = 5000
+            controllerHideOnTouch = true
             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT)
             setBackgroundColor(Color.BLACK)
@@ -1791,6 +1790,27 @@ class MainActivity : Activity() {
 
         val backBtn = makeNeonButton("⬅️", Color.parseColor("#33000000"), cyan, Color.WHITE, 16f).apply {
             setOnClickListener { closePlayerIfOpen() }
+        }
+
+        val rewindBtn = makeNeonButton("⏪ 10s", Color.parseColor("#33000000"), cyan, Color.WHITE, 12f).apply {
+            setOnClickListener {
+                exoPlayer?.let {
+                    val pos = (it.currentPosition - 10000).coerceAtLeast(0)
+                    it.seekTo(pos)
+                }
+                showPlayerTopBarTemporarily()
+            }
+        }
+
+        val forwardBtn = makeNeonButton("10s ⏩", Color.parseColor("#33000000"), cyan, Color.WHITE, 12f).apply {
+            setOnClickListener {
+                exoPlayer?.let {
+                    val dur = if (it.duration > 0) it.duration else Long.MAX_VALUE
+                    val pos = (it.currentPosition + 10000).coerceAtMost(dur)
+                    it.seekTo(pos)
+                }
+                showPlayerTopBarTemporarily()
+            }
         }
 
         playerTitleView = TextView(this).apply {
@@ -1817,6 +1837,8 @@ class MainActivity : Activity() {
         topBar.addView(backBtn)
         topBar.addView(playerTitleView)
         topBar.addView(playerStatusView)
+        topBar.addView(rewindBtn)
+        topBar.addView(forwardBtn)
         topBar.addView(fullscreenBtn)
 
         overlay.addView(pv)
@@ -1876,13 +1898,28 @@ class MainActivity : Activity() {
                         showPlayerTopBarTemporarily()
                         return true
                     }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        exoPlayer?.let {
+                            val pos = (it.currentPosition - 10000).coerceAtLeast(0)
+                            it.seekTo(pos)
+                        }
+                        showPlayerTopBarTemporarily()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        exoPlayer?.let {
+                            val dur = if (it.duration > 0) it.duration else Long.MAX_VALUE
+                            val pos = (it.currentPosition + 10000).coerceAtMost(dur)
+                            it.seekTo(pos)
+                        }
+                        showPlayerTopBarTemporarily()
+                        return true
+                    }
                     KeyEvent.KEYCODE_MENU,
                     KeyEvent.KEYCODE_DPAD_CENTER,
                     KeyEvent.KEYCODE_ENTER,
                     KeyEvent.KEYCODE_DPAD_UP,
-                    KeyEvent.KEYCODE_DPAD_DOWN,
-                    KeyEvent.KEYCODE_DPAD_LEFT,
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
                         showPlayerTopBarTemporarily()
                     }
                 }
