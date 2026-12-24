@@ -157,11 +157,9 @@ class MainActivity : Activity() {
     private var topBarHideRunnable: Runnable? = null
     private var seekInfoHideRunnable: Runnable? = null
 
-    // Zapping en TV en vivo (dentro de la carpeta visible)
     private var liveZapList: List<MediaEntry> = emptyList()
     private var liveZapIndex: Int = -1
 
-    // Continuar viendo
     private var currentContinueItem: ContinueItem? = null
     private var savePositionRunnable: Runnable? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -853,7 +851,7 @@ class MainActivity : Activity() {
     }
 
     // =====================================
-    // CONTINUAR VIENDO
+    // CONTINUAR VIENDO (CON LISTVIEW Y BORRADO)
     // =====================================
 
     private fun loadContinueList(): MutableList<ContinueItem> {
@@ -935,7 +933,6 @@ class MainActivity : Activity() {
     private fun showContinueListDialog() {
         closeMovieDialog()
 
-        val list = loadContinueList()
         val fullOverlay = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#CC000000"))
             isClickable = true
@@ -947,9 +944,11 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = makeRoundedBg(panelDark, pink, 1, 12)
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply {
+            layoutParams = FrameLayout.LayoutParams(-1, -1).apply {
                 leftMargin = dp(16)
                 rightMargin = dp(16)
+                topMargin = dp(24)
+                bottomMargin = dp(24)
             }
         }
 
@@ -961,66 +960,163 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, dp(10))
         })
 
-        if (list.isEmpty()) {
-            dialog.addView(TextView(this).apply {
-                text = "Todavía no miraste ninguna película o serie."
-                setTextColor(textGray)
-                textSize = 13f
-                setPadding(0, 0, 0, dp(12))
-            })
-        } else {
-            val scroll = ScrollView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(-1, dp(320))
-            }
-            val itemsContainer = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-            }
+        val emptyView = TextView(this).apply {
+            text = "Todavía no miraste ninguna película o serie."
+            setTextColor(textGray)
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(20), 0, dp(20))
+        }
 
-            list.forEach { c ->
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = makeFocusableBg(Color.parseColor("#16102A"), Color.parseColor("#2A2040"), cyan)
-                    setPadding(dp(10), dp(10), dp(10), dp(10))
-                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
-                }
+        val listView = ListView(this).apply {
+            divider = ColorDrawable(Color.parseColor("#2A1A40"))
+            dividerHeight = dp(6)
+            isFocusable = true
+            isFocusableInTouchMode = true
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            selector = ColorDrawable(Color.TRANSPARENT)
+            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+        }
 
-                val title = TextView(this).apply {
-                    text = c.title
-                    setTextColor(Color.WHITE)
-                    textSize = 14f
-                    typeface = Typeface.DEFAULT_BOLD
-                }
-                val sub = TextView(this).apply {
+        dialog.addView(listView, LinearLayout.LayoutParams(-1, 0, 1f))
+        dialog.addView(emptyView, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        var currentList = loadContinueList().toMutableList()
+
+        fun refresh() {
+            if (currentList.isEmpty()) {
+                listView.visibility = View.GONE
+                emptyView.visibility = View.VISIBLE
+            } else {
+                emptyView.visibility = View.GONE
+                listView.visibility = View.VISIBLE
+            }
+            listView.adapter = object : BaseAdapter() {
+                override fun getCount(): Int = currentList.size
+                override fun getItem(position: Int): Any = currentList[position]
+                override fun getItemId(position: Int): Long = position.toLong()
+
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                    val row = convertView as? LinearLayout ?: LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = makeFocusableBg(Color.parseColor("#16102A"), Color.parseColor("#2A2040"), cyan)
+                        setPadding(dp(12), dp(12), dp(8), dp(12))
+                        isFocusable = false
+                        layoutParams = AbsListView.LayoutParams(-1, -2)
+                    }
+
+                    val texts = row.getChildAt(0) as LinearLayout
+                    val titleTv = texts.getChildAt(0) as TextView
+                    val subTv = texts.getChildAt(1) as TextView
+                    val delTv = row.getChildAt(1) as TextView
+
+                    val c = currentList[position]
+                    titleTv.text = c.title
                     val prog = formatTime(c.positionMs) + " / " + formatTime(c.durationMs)
-                    text = "▶ Continuar desde $prog"
-                    setTextColor(green)
-                    textSize = 12f
-                    setPadding(0, dp(4), 0, 0)
+                    subTv.text = "▶ Continuar desde $prog"
+                    delTv.text = "❌"
+                    return row
                 }
-
-                row.addView(title)
-                row.addView(sub)
-
-                row.setOnClickListener {
-                    closeMovieDialog()
-                    resumeContinueItem(c)
-                }
-                itemsContainer.addView(row)
             }
+            // Creamos fila una sola vez con 2 hijos
+            listView.adapter = object : BaseAdapter() {
+                override fun getCount(): Int = currentList.size
+                override fun getItem(position: Int): Any = currentList[position]
+                override fun getItemId(position: Int): Long = position.toLong()
 
-            scroll.addView(itemsContainer)
-            dialog.addView(scroll)
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                    val row = convertView as? LinearLayout ?: run {
+                        val r = LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            background = makeFocusableBg(Color.parseColor("#16102A"), Color.parseColor("#2A2040"), cyan)
+                            setPadding(dp(12), dp(12), dp(8), dp(12))
+                            isFocusable = false
+                            layoutParams = AbsListView.LayoutParams(-1, -2)
+                        }
+                        val texts = LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                        }
+                        val t = TextView(this@MainActivity).apply {
+                            setTextColor(Color.WHITE)
+                            textSize = 14f
+                            typeface = Typeface.DEFAULT_BOLD
+                        }
+                        val s = TextView(this@MainActivity).apply {
+                            setTextColor(green)
+                            textSize = 12f
+                            setPadding(0, dp(4), 0, 0)
+                        }
+                        texts.addView(t)
+                        texts.addView(s)
+
+                        val del = TextView(this@MainActivity).apply {
+                            textSize = 20f
+                            setTextColor(pink)
+                            gravity = Gravity.CENTER
+                            setPadding(dp(12), dp(8), dp(6), dp(8))
+                        }
+                        r.addView(texts)
+                        r.addView(del)
+                        r
+                    }
+
+                    val c = currentList[position]
+                    val texts = row.getChildAt(0) as LinearLayout
+                    val t = texts.getChildAt(0) as TextView
+                    val s = texts.getChildAt(1) as TextView
+                    val del = row.getChildAt(1) as TextView
+
+                    t.text = c.title
+                    val prog = formatTime(c.positionMs) + " / " + formatTime(c.durationMs)
+                    s.text = "▶ Continuar desde $prog"
+
+                    del.setOnClickListener {
+                        currentList.removeAll { it.key == c.key }
+                        saveContinueList(currentList)
+                        refresh()
+                    }
+                    return row
+                }
+            }
+        }
+
+        refresh()
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            val c = currentList.getOrNull(position) ?: return@setOnItemClickListener
+            closeMovieDialog()
+            resumeContinueItem(c)
+        }
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+        }
+
+        val clearAllBtn = makeNeonButton("🗑️ BORRAR TODO", Color.parseColor("#4A1E2A"), pink, Color.WHITE, 12f).apply {
+            setOnClickListener {
+                currentList.clear()
+                saveContinueList(emptyList())
+                refresh()
+            }
         }
 
         val closeBtn = makeNeonButton("❌ CERRAR", Color.parseColor("#2A2A33"), gold, Color.WHITE, 12f).apply {
             setOnClickListener { closeMovieDialog() }
         }
-        dialog.addView(closeBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
+        btnRow.addView(clearAllBtn, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        btnRow.addView(closeBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        dialog.addView(btnRow)
 
         fullOverlay.addView(dialog)
         movieDialogView = fullOverlay
         rootFrame.addView(fullOverlay)
-        closeBtn.requestFocus()
+
+        listView.postDelayed({ listView.requestFocus() }, 100)
     }
 
     private fun resumeContinueItem(c: ContinueItem) {
@@ -1679,7 +1775,15 @@ class MainActivity : Activity() {
 
                     val ep = currentEps[position]
                     val titleTv = row.getChildAt(0) as TextView
-                    titleTv.text = "Ep ${ep.episodeNum} · ${ep.title}"
+                    val playTv = row.getChildAt(1) as TextView
+                    val existing = getContinueByKey("series_ep:${ep.id}")
+                    if (existing != null && existing.positionMs > 5000) {
+                        titleTv.text = "Ep ${ep.episodeNum} · ${ep.title}\n▶ Continuar (${formatTime(existing.positionMs)})"
+                        playTv.text = "⏯️"
+                    } else {
+                        titleTv.text = "Ep ${ep.episodeNum} · ${ep.title}"
+                        playTv.text = "▶️"
+                    }
                     return row
                 }
             }
@@ -1993,6 +2097,13 @@ class MainActivity : Activity() {
                 }
             }
 
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (playerOverlay != null) {
+                    playerStatusView?.text = if (isPlaying) "▶ Reproduciendo" else "⏸ Pausado"
+                    if (!isPlaying) saveCurrentPosition()
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 if (!triedAlternativeStream) {
                     triedAlternativeStream = true
@@ -2018,6 +2129,19 @@ class MainActivity : Activity() {
                 showPlayerTopBarTemporarily()
             }
         })
+    }
+
+    private fun togglePlayPause() {
+        val p = exoPlayer ?: return
+        if (p.isPlaying) {
+            p.pause()
+            saveCurrentPosition()
+            showSeekInfo("⏸ Pausa")
+        } else {
+            p.play()
+            showSeekInfo("▶ Reproduciendo")
+        }
+        showPlayerTopBarTemporarily()
     }
 
     private fun showPlayerTopBarTemporarily() {
@@ -2066,6 +2190,7 @@ class MainActivity : Activity() {
         val label = "$sign${kotlin.math.abs(deltaMs) / 1000}s  |  ${formatTime(newPos)} / ${formatTime(if (player.duration > 0) player.duration else 0L)}"
         showSeekInfo(label)
         showPlayerTopBarTemporarily()
+        saveCurrentPosition()
     }
 
     // =====================================
@@ -2082,7 +2207,6 @@ class MainActivity : Activity() {
         val primary = buildLiveUrl(profile, ch.id, "m3u8")
         val fallback = buildLiveUrl(profile, ch.id, "ts")
 
-        // Reusamos el overlay y solo cambiamos el media
         currentPlayUrl = primary
         fallbackPlayUrl = fallback
         triedAlternativeStream = false
@@ -2186,6 +2310,10 @@ class MainActivity : Activity() {
             setOnClickListener { zapLive(1) }
         }
 
+        val playPauseBtn = makeNeonButton("⏯️", Color.parseColor("#33000000"), cyan, Color.WHITE, 14f).apply {
+            setOnClickListener { togglePlayPause() }
+        }
+
         playerTitleView = TextView(this).apply {
             text = "📺 $title"
             setTextColor(Color.WHITE)
@@ -2217,6 +2345,7 @@ class MainActivity : Activity() {
             topBar.addView(rewindBtn)
             topBar.addView(forwardBtn)
         }
+        topBar.addView(playPauseBtn)
         topBar.addView(playerTitleView)
         topBar.addView(playerStatusView)
         topBar.addView(fullscreenBtn)
@@ -2296,8 +2425,7 @@ class MainActivity : Activity() {
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                     KeyEvent.KEYCODE_HEADSETHOOK -> {
-                        exoPlayer?.let { if (it.isPlaying) it.pause() else it.play() }
-                        showPlayerTopBarTemporarily()
+                        togglePlayPause()
                         return true
                     }
                     KeyEvent.KEYCODE_MEDIA_STOP -> {
@@ -2321,9 +2449,12 @@ class MainActivity : Activity() {
                         }
                         return true
                     }
-                    KeyEvent.KEYCODE_MENU,
                     KeyEvent.KEYCODE_DPAD_CENTER,
                     KeyEvent.KEYCODE_ENTER -> {
+                        togglePlayPause()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_MENU -> {
                         showPlayerTopBarTemporarily()
                         return true
                     }
